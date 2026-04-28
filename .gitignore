@@ -1,0 +1,18 @@
+# BEGIN corpus/PDF/env purge
+*.pdf
+.env
+.env.*
+!.env.template
+!**/.env.template
+*.env
+raw_corpus*.json
+deromanised_corpus*.json
+dehyphenised_corpus*.json
+dehyphenised_failed*.json
+failed_dehyphenised*.json
+labelstudio_import*.json
+registry.json
+**/lm_validator/model.arpa
+**/lm_validator/model.bin
+**/lm_validator/tokenized_temp.txt
+# END corpus/PDF/env purge
