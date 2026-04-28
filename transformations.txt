@@ -1,3 +1,7 @@
+Yaþa -> Yaşa
+Halkým -> Halkım
+Sn. ->
+S.R.L. ->
 … -> .
 “ -> \s
 , -> \s
@@ -13,5 +17,3 @@
 ! -> \s
 ) -> \s
 ( -> \s
-Yaþa -> Yaşa
-Halkým -> Halkım

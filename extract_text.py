@@ -42,6 +42,31 @@ def _load_allowed_patterns():
     return allowed_patterns
 
 
+def _apply_not_allowed_pattern_removals(text, not_allowed_patterns):
+    """Apply not allowed pattern removals before transformations"""
+    if not not_allowed_patterns:
+        return text
+    
+    for pattern in not_allowed_patterns:
+        text = pattern.sub('', text)
+
+      
+    print(f"[Pattern removal] Cleaned text preview: {text}")
+    return text.strip()
+
+
+def _load_not_allowed_patterns():
+    not_allowed_patterns = []
+    with open('not_allowed_patterns.txt', 'r', encoding='utf-8') as f:
+        for line in f:
+            pattern_str = line.strip()
+            try:
+                not_allowed_patterns.append(re.compile(pattern_str))
+            except re.error:
+                pass
+    return not_allowed_patterns
+
+
 def _load_transformations():
     with open('transformations.txt', 'r', encoding='utf-8') as f:
         transformations = f.read().strip().split('\n')
@@ -95,10 +120,16 @@ def process_text(text, known_words = []):
     # Load and compile allowed patterns
     allowed_patterns = _load_allowed_patterns()
     
+    # Load not allowed patterns (runs before transformations)
+    not_allowed_patterns = _load_not_allowed_patterns()
+    
+    # Apply not allowed pattern removals first
+    text = _apply_not_allowed_pattern_removals(text, not_allowed_patterns)
+    
     # Load transformations
     transformations = _load_transformations()
     
-    # Apply text-level transformations
+    # Apply text-level transformations (URLs already removed)
     text = _apply_transformations(text, transformations)
     
     # Process word by word
