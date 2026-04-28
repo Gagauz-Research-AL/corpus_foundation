@@ -48,10 +48,11 @@ def _apply_not_allowed_pattern_removals(text, not_allowed_patterns):
         return text
     
     for pattern in not_allowed_patterns:
-        text = pattern.sub('', text)
-
-      
-    print(f"[Pattern removal] Cleaned text preview: {text}")
+        match = pattern.search(text)
+        if match:
+            # print(f"[Pattern removal]: {match.group()}: Cleaned text preview: {repr(text)}")
+            #Todo find wtf is going on ^
+            text = pattern.sub('', text)
     return text.strip()
 
 
@@ -102,16 +103,14 @@ def _filter_word(word, allowed_chars, allowed_patterns):
 
 def _fix_hyphenated_words(hyphenated_words, filtered_words_list):
     result = []
-
     for candidate in hyphenated_words:
         if candidate in filtered_words_list:
-          result.append(candidate)
-          print(f"found hyphenated word: {candidate}")
-    
+            result.append(candidate)
+            print(f"found hyphenated word: {candidate}")
     return result
 
 
-def process_text(text, known_words = []):
+def process_text(text):
     global _illegal_chars
     
     # Load allowed characters
@@ -135,7 +134,7 @@ def process_text(text, known_words = []):
     # Process word by word
     words = text.split()
     filtered_words = [] 
-    filtered_words += known_words
+    hyphenated_candidates = []
     hyphenated_word_candidates = []
     
     for idx, word in enumerate(words):
@@ -143,16 +142,28 @@ def process_text(text, known_words = []):
         if is_allowed:
             filtered_words.append(word)
         elif word.endswith("-"):
-            hyphenated_word_candidates.append(word[:-1] + words[idx+1])
+            # Only process if there's a next word
+            if idx + 1 < len(words):
+                left_part = word[:-1]  # remove trailing hyphen
+                right_part = words[idx + 1]
+                hyphenated_candidates.append({
+                    'left': left_part,
+                    'right': right_part
+                })
+                # Build candidate for dehyphenisation check
+                hyphenated_word_candidates.append(left_part + right_part)
+            else:
+                print(f"Warning: trailing hyphenated word with no following word: {word}")
         else: 
             continue
     
-    # Fix hyphenated words
-    filtered_words += _fix_hyphenated_words(hyphenated_word_candidates, filtered_words)
+    # Dehyphenise: check if combined word exists in filtered words
+    dehyphenised = _fix_hyphenated_words(hyphenated_word_candidates, filtered_words)
+    filtered_words += dehyphenised
     
     final_text = ' '.join(filtered_words)
     print(final_text)
-    return final_text
+    return final_text, hyphenated_candidates
 
 
 def get_illegal_chars_report():
@@ -205,6 +216,7 @@ def extract(pdf_root_dir: str = 'raw_pdfs', corpus_location: str = 'raw_corpus.j
             break
 
     corpus = {'files': []}
+    hyphenated_candidates = []
 
     for file_path in pdf_files:
         file_name = os.path.basename(file_path)
@@ -226,23 +238,41 @@ def extract(pdf_root_dir: str = 'raw_pdfs', corpus_location: str = 'raw_corpus.j
 
             page = doc[page_num]
             text = page.get_text()
-            cleaned_text = process_text(text)
+            cleaned_text, page_candidates = process_text(text)
             if cleaned_text.strip():
                 file_entry['pages'].append({
                     'text': cleaned_text,
                     'page_nr': page_num
                 })
+            
+            # Add file_name and page info to candidates
+            for candidate in page_candidates:
+                candidate['file_name'] = file_name
+                candidate['page'] = page_num
+                hyphenated_candidates.append(candidate)
 
         doc.close()
 
         with open(corpus_location, 'w', encoding='utf-8') as f:
             json.dump(corpus, f, indent=2, ensure_ascii=False)
 
+        # Write hyphenated candidates to file
+        candidates_output = {'terms': hyphenated_candidates}
+        with open('hyphenated_candidates.json', 'w', encoding='utf-8') as f:
+            json.dump(candidates_output, f, indent=2, ensure_ascii=False)
+        print(f"Wrote {len(hyphenated_candidates)} hyphenated candidates to hyphenated_candidates.json")
+
         return corpus
 
 
 if __name__ == '__main__':
-    corpus = extract()
+    import argparse
+    parser = argparse.ArgumentParser(description='Extract text from PDF files')
+    parser.add_argument('--pdf-root', default='raw_pdfs', help='Directory containing PDF files')
+    parser.add_argument('--corpus-location', default='raw_corpus.json', help='Output corpus JSON file')
+    args = parser.parse_args()
+
+    corpus = extract(pdf_root_dir=args.pdf_root, corpus_location=args.corpus_location)
     
     print("\n=== Illegal characters report ===")
     get_illegal_chars_report()
