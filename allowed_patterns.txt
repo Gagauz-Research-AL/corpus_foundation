@@ -1,0 +1,1 @@
+^\d*-(ci|cı|da|dä|dan|dän|cu|cü)$

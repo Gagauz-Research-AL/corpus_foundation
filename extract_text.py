@@ -1,0 +1,217 @@
+import json
+import os
+import re
+import sys
+
+try:
+    from fitz import client as pyMupdfClient
+except ImportError:
+    import fitz as pyMupdfClient
+
+
+_illegal_chars = {}
+
+
+def _apply_transformations(text, transformations):
+    for line in transformations:
+        parts = line.split('->')
+        from_str = parts[0].strip()
+        to_str = parts[1].strip()
+        if to_str == "\s":
+            to_str = " "
+        text = text.replace(from_str, to_str)
+    return text
+
+
+def _load_allowed_chars():
+    with open('allowed_chars.txt', 'r', encoding='utf-8') as f:
+        content = f.read().strip()
+        allowed_chars = set(''.join(content.split('\n')))
+    return allowed_chars
+
+
+def _load_allowed_patterns():
+    allowed_patterns = []
+    with open('allowed_patterns.txt', 'r', encoding='utf-8') as f:
+        for line in f:
+            pattern_str = line.strip()
+            try:
+                allowed_patterns.append(re.compile(pattern_str))
+            except re.error:
+                pass
+    return allowed_patterns
+
+
+def _load_transformations():
+    with open('transformations.txt', 'r', encoding='utf-8') as f:
+        transformations = f.read().strip().split('\n')
+    return transformations
+
+
+def _filter_word(word, allowed_chars, allowed_patterns):
+    forbidden_chars = [c for c in word if c not in allowed_chars]
+    
+    matches_pattern = False
+    if allowed_patterns:
+        for pattern in allowed_patterns:
+            if pattern.fullmatch(word):
+                matches_pattern = True
+                break
+    
+    if matches_pattern:
+        return True
+    
+    if len(forbidden_chars) == 0:
+        return True
+    elif len(forbidden_chars) == len(word):
+        print(f"not allowed: '{word}'")
+        return False
+    else:
+        for c in forbidden_chars:
+            if _illegal_chars.get(c) is None:
+                _illegal_chars[c] = set()
+            _illegal_chars[c].add(word)
+        print(f"Illegal character found: '{word}'")
+        return False
+
+
+def _fix_hyphenated_words(hyphenated_words, filtered_words_list):
+    result = []
+
+    for candidate in hyphenated_words:
+        if candidate in filtered_words_list:
+          result.append(candidate)
+          print(f"found hyphenated word: {candidate}")
+    
+    return result
+
+
+def process_text(text, known_words = []):
+    global _illegal_chars
+    
+    # Load allowed characters
+    allowed_chars = _load_allowed_chars()
+    
+    # Load and compile allowed patterns
+    allowed_patterns = _load_allowed_patterns()
+    
+    # Load transformations
+    transformations = _load_transformations()
+    
+    # Apply text-level transformations
+    text = _apply_transformations(text, transformations)
+    
+    # Process word by word
+    words = text.split()
+    filtered_words = [] 
+    filtered_words += known_words
+    hyphenated_word_candidates = []
+    
+    for idx, word in enumerate(words):
+        is_allowed = _filter_word(word, allowed_chars, allowed_patterns)
+        if is_allowed:
+            filtered_words.append(word)
+        elif word.endswith("-"):
+            hyphenated_word_candidates.append(word[:-1] + words[idx+1])
+        else: 
+            continue
+    
+    # Fix hyphenated words
+    filtered_words += _fix_hyphenated_words(hyphenated_word_candidates, filtered_words)
+    
+    final_text = ' '.join(filtered_words)
+    print(final_text)
+    return final_text
+
+
+def get_illegal_chars_report():
+    """Return sorted report of illegal characters with their associated words."""
+    for char, word_set in sorted(_illegal_chars.items()):
+        print(f"'{char}':")
+        for word in sorted(word_set):
+            print(f"  '{word}'")
+
+
+def load_registry(registry_path: str = './registry.json'):
+    """
+    Load registry.json and return a mapping of file names to sets of unprocessed pages.
+    Fails fast if the file is missing or invalid.
+    Returns None for files with no unprocessed pages.
+    """
+    with open(registry_path, 'r', encoding='utf-8') as f:
+        registry_data = json.load(f)
+    registry_map = {}
+    for file_entry in registry_data['files']:
+        file_name = file_entry['file_name']
+        unprocessed_pages = set(file_entry.get('unprocessed_pages', []))
+        if unprocessed_pages:
+            registry_map[file_name] = unprocessed_pages
+    return registry_map
+
+
+def extract(pdf_root_dir: str = 'raw_pdfs', corpus_location: str = 'raw_corpus.json'):
+    """
+    Extract text from PDF files, failing fast on any error.
+    Processes only the first PDF file in the directory tree.
+    Returns the extracted content structure.
+
+    Args:
+        pdf_root_dir: Directory containing PDF files to extract text from
+        corpus_location: Output JSON file path for the extracted text corpus
+
+    Returns:
+        Extracted text data structure with files and pages
+    """
+    registry_map = load_registry()
+
+    pdf_files = []
+    for root, dirs, files in os.walk(pdf_root_dir):
+        for file in files:
+            if file.lower().endswith('.pdf'):
+                pdf_files.append(os.path.join(root, file))
+                break
+        if pdf_files:
+            break
+
+    corpus = {'files': []}
+
+    for file_path in pdf_files:
+        file_name = os.path.basename(file_path)
+        print(f"\n=== Processing file: {file_name} ===")
+        skip_pages = registry_map.get(file_name)
+
+        doc = pyMupdfClient.Document(str(file_path))
+
+        file_entry = {
+            'file_name': file_name,
+            'pages': []
+        }
+        corpus['files'].append(file_entry)
+
+        for page_num in range(len(doc)):
+            if skip_pages and page_num in skip_pages:
+                print(f"file:{file_name} not processed page {page_num}")
+                continue
+
+            page = doc[page_num]
+            text = page.get_text()
+            cleaned_text = process_text(text)
+            if cleaned_text.strip():
+                file_entry['pages'].append({
+                    'text': cleaned_text,
+                    'page_nr': page_num
+                })
+
+        doc.close()
+
+        with open(corpus_location, 'w', encoding='utf-8') as f:
+            json.dump(corpus, f, indent=2, ensure_ascii=False)
+
+        return corpus
+
+
+if __name__ == '__main__':
+    corpus = extract()
+    
+    print("\n=== Illegal characters report ===")
+    get_illegal_chars_report()
