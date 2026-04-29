@@ -163,7 +163,6 @@ def process_text(text):
         })
     
     final_text = ' '.join(filtered_words)
-    print(f"final: {final_text}")
     return final_text, hyphenated_candidates
 
 
