@@ -145,8 +145,7 @@ def process_text(text):
             filtered_words.append(word)
             i += 1
         elif word.endswith("-") and len(word) > 1:
-
-            if is_allowed == Filter_word_result_enum.PARTIAL:
+            if is_allowed == Filter_word_result_enum.PARTIAL and i + 1 < len(words):
                 hyphenated_pairs.append((word[:-1], words[i + 1]))
                 i += 2
             else:
@@ -261,16 +260,17 @@ def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_
 
         doc.close()
 
-        with open(corpus_location, 'w', encoding='utf-8') as f:
-            json.dump(corpus, f, indent=2, ensure_ascii=False)
+    # Write corpus after all files are processed
+    with open(corpus_location, 'w', encoding='utf-8') as f:
+        json.dump(corpus, f, indent=2, ensure_ascii=False)
 
-        # Write hyphenated candidates to file
-        candidates_output = {'terms': hyphenated_candidates}
-        with open('hyphenated_candidates.json', 'w', encoding='utf-8') as f:
-            json.dump(candidates_output, f, indent=2, ensure_ascii=False)
-        print(f"Wrote {len(hyphenated_candidates)} hyphenated candidates to hyphenated_candidates.json")
+    # Write hyphenated candidates to file
+    candidates_output = {'terms': hyphenated_candidates}
+    with open('hyphenated_candidates.json', 'w', encoding='utf-8') as f:
+        json.dump(candidates_output, f, indent=2, ensure_ascii=False)
+    print(f"Wrote {len(hyphenated_candidates)} hyphenated candidates to hyphenated_candidates.json")
 
-        return corpus
+    return corpus
 
 
 def verify_hyphenated_in_corpus(corpus, candidates_location: str = 'hyphenated_candidates.json'):
