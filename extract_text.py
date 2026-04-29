@@ -155,17 +155,13 @@ def process_text(text):
             i += 1
 
 
-    # Dehyphenise: only output candidates that failed dehyphenisation
+    # Collect all hyphenated pairs as candidates (skip first-pass dehyphenisation)
     hyphenated_candidates = []
     for left_part, right_part in hyphenated_pairs:
-        combined = left_part + right_part
-        if combined in filtered_words:
-            print(f"successfully dehyphenised: {combined}")
-        else:
-            hyphenated_candidates.append({
-                'left': left_part,
-                'right': right_part
-            })
+        hyphenated_candidates.append({
+            'left': left_part,
+            'right': right_part
+        })
     
     final_text = ' '.join(filtered_words)
     print(f"final: {final_text}")
