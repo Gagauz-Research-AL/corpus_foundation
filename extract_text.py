@@ -271,6 +271,36 @@ def extract(pdf_root_dir: str = 'raw_pdfs', corpus_location: str = 'raw_corpus.j
         return corpus
 
 
+def verify_hyphenated_in_corpus(corpus, candidates_location: str = 'hyphenated_candidates.json'):
+    """
+    Check how many hyphenated candidates exist in the extracted word corpus.
+    Combines left+right for each candidate and checks against all words in the provided corpus.
+    Reuses in-memory corpus to minimize IO.
+    """
+    # Extract all words from the in-memory corpus
+    all_words = set()
+    for file_entry in corpus['files']:
+        for page in file_entry['pages']:
+            words = page['text'].split()
+            all_words.update(words)
+
+    # Load hyphenated candidates
+    with open(candidates_location, 'r', encoding='utf-8') as f:
+        candidates_data = json.load(f)
+
+    found_count = 0
+    total_count = len(candidates_data['terms'])
+
+    for candidate in candidates_data['terms']:
+        combined = candidate['left'] + candidate['right']
+        if combined in all_words:
+            found_count += 1
+
+    print(f"Found {found_count} out of {total_count} hyphenated candidates in the word corpus")
+
+    return found_count, total_count
+
+
 if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(description='Extract text from PDF files')
@@ -282,3 +312,6 @@ if __name__ == '__main__':
     
     print("\n=== Illegal characters report ===")
     get_illegal_chars_report()
+
+    print("\n=== Verifying hyphenated candidates in corpus ===")
+    verify_hyphenated_in_corpus(corpus)
