@@ -139,9 +139,57 @@ def print_results(
     print("\n" + "=" * 80)
 
 
+def save_dehyphenised_corpus(corpus_data, found_candidates, output_path='dehyphenised_corpus.json'):
+    """Build and save dehyphenised_corpus.json with dehyphenised_auto per page."""
+    # Group found candidates by (file_name, page)
+    grouped = {}
+    for cand in found_candidates:
+        key = (cand['file_name'], cand['page'])
+        if key not in grouped:
+            grouped[key] = []
+        grouped[key].append({
+            'word': cand['combined'],
+            'case_type': cand['match_type']
+        })
+    
+    # Iterate over corpus files and pages to add dehyphenised_auto
+    for file_entry in corpus_data.get('files', []):
+        file_name = file_entry['file_name']
+        for page in file_entry.get('pages', []):
+            page_nr = page['page_nr']
+            key = (file_name, page_nr)
+            if key in grouped:
+                page['dehyphenised_auto'] = grouped[key]
+    
+    # Save to output path
+    with open(output_path, 'w', encoding='utf-8') as f:
+        json.dump(corpus_data, f, ensure_ascii=False, indent=2)
+    print(f"Saved dehyphenised corpus to {output_path}")
+
+
+def save_failed_dehyphenised(not_found_candidates, output_path='failed_dehyphenised.json'):
+    """Save not found candidates to failed_dehyphenised.json, matching hyphenated_candidates schema."""
+    terms = []
+    for cand in not_found_candidates:
+        terms.append({
+            'left': cand['left'],
+            'right': cand['right'],
+            'file_name': cand['file_name'],
+            'page': cand['page']
+        })
+    output = {'terms': terms}
+    with open(output_path, 'w', encoding='utf-8') as f:
+        json.dump(output, f, ensure_ascii=False, indent=2)
+    print(f"Saved failed dehyphenised candidates to {output_path}")
+
+
 def main():
     corpus_path = 'raw_corpus.json'
     candidates_path = 'hyphenated_candidates.json'
+    
+    print("Loading corpus...")
+    with open(corpus_path, 'r', encoding='utf-8') as f:
+        corpus_data = json.load(f)
     
     print("Loading corpus words...")
     corpus_words = load_corpus_words(corpus_path)
@@ -153,6 +201,12 @@ def main():
     found, not_found = match_candidates(corpus_words, candidates)
     
     print_results(found, not_found, corpus_words)
+    
+    print("Saving dehyphenised corpus...")
+    save_dehyphenised_corpus(corpus_data, found)
+    
+    print("Saving failed dehyphenised candidates...")
+    save_failed_dehyphenised(not_found)
 
 
 if __name__ == '__main__':
