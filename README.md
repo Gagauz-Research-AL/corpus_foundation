@@ -11,7 +11,7 @@ PDF text extraction and cleanup pipeline for building a Gagauz language word ban
 This is a **3-stage pipeline**:
 
 1. **Stage 1** (`process_pdfs.py`): Scans PDFs, identifies low-text pages, writes `registry.json`
-2. **Stage 2** (`extract_text.py`): Reads registry, extracts/cleans text, outputs corpus + hyphenated candidates
+2. **Stage 2** (`extract_text.py`): Reads registry.json as sole source of truth, extracts/cleans text from listed files, outputs corpus + hyphenated candidates
 3. **Stage 3** (Future): Separate validation/processing for hyphenated candidates
 
 ---
@@ -39,9 +39,11 @@ This is a **3-stage pipeline**:
 - Fail-fast on missing or invalid registry file
 
 ### 2. Text Extraction
-- Scans `raw_pdfs/` directory recursively for PDF files
+- Reads file list directly from `registry.json` entries (no directory scanning)
 - Uses PyMuPDF (`fitz`) to extract raw text per page
 - Skips pages listed in registry's `unprocessed_pages` (marked as low-quality/unreadable)
+- Constructs file paths by joining `directory` + `file_name` from each registry entry
+- Fails fast if a registry-listed file does not exist
 
 ### 3. Text Cleanup
 Multi-stage cleaning pipeline:
@@ -168,6 +170,8 @@ These scripts perform PDF quality scanning:
 
 6. **Gagauz-specific filtering:** Character/pattern validation tailored for Gagauz language (Turkic language with Latin script + diacritics)
 
+7. **Registry-as-source-of-truth:** Stage 2 (`extract_text.py`) reads files exclusively from `registry.json` — no automatic directory scanning, ensuring reproducible extraction runs
+
 ---
 
 ## Common Pitfalls
@@ -177,3 +181,5 @@ These scripts perform PDF quality scanning:
 - **Registry lists all files:** Every processed PDF appears in registry.json — empty `unprocessed_pages` means success, not omission
 - **Registry `unprocessed_pages` = ingestion failures:** Marks pages that couldn't be read (low text), reserved for manual review or future OCR — not content filtering
 - **Frequency = list length:** Count hyphenated occurrences by filtering `terms` array, not via explicit count field
+
+- **Registry dependency:** `extract_text.py` depends entirely on `registry.json` — it does not scan directories for PDFs. Run `process_pdfs.py` first to generate registry.

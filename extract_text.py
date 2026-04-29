@@ -178,12 +178,19 @@ def get_illegal_chars_report():
 
 def load_registry(registry_path: str = './registry.json'):
     """
-    Load registry.json and return a mapping of file names to sets of unprocessed pages.
+    Load registry.json and return the full registry data structure.
     Fails fast if the file is missing or invalid.
-    Returns None for files with no unprocessed pages.
     """
     with open(registry_path, 'r', encoding='utf-8') as f:
         registry_data = json.load(f)
+    return registry_data
+
+
+def build_skip_map(registry_data):
+    """
+    Build a mapping of file names to sets of unprocessed pages from registry data.
+    Returns None for files with no unprocessed pages.
+    """
     registry_map = {}
     for file_entry in registry_data['files']:
         file_name = file_entry['file_name']
@@ -193,36 +200,35 @@ def load_registry(registry_path: str = './registry.json'):
     return registry_map
 
 
-def extract(pdf_root_dir: str = 'raw_pdfs', corpus_location: str = 'raw_corpus.json'):
+def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_corpus.json'):
     """
-    Extract text from PDF files, failing fast on any error.
-    Processes only the first PDF file in the directory tree.
+    Extract text from PDF files listed in registry.json, failing fast on any error.
+    Uses registry.json as the sole source of truth - no directory scanning.
     Returns the extracted content structure.
 
     Args:
-        pdf_root_dir: Directory containing PDF files to extract text from
+        registry_path: Path to registry.json file
         corpus_location: Output JSON file path for the extracted text corpus
 
     Returns:
         Extracted text data structure with files and pages
     """
-    registry_map = load_registry()
-
-    pdf_files = []
-    for root, dirs, files in os.walk(pdf_root_dir):
-        for file in files:
-            if file.lower().endswith('.pdf'):
-                pdf_files.append(os.path.join(root, file))
-                break
-        if pdf_files:
-            break
+    registry_data = load_registry(registry_path)
+    registry_map = build_skip_map(registry_data)
 
     corpus = {'files': []}
     hyphenated_candidates = []
 
-    for file_path in pdf_files:
-        file_name = os.path.basename(file_path)
+    for file_entry in registry_data['files']:
+        file_name = file_entry['file_name']
+        directory = file_entry.get('directory', './raw_pdfs')
+        file_path = os.path.join(directory, file_name)
+        
         print(f"\n=== Processing file: {file_name} ===")
+        
+        if not os.path.exists(file_path):
+            raise FileNotFoundError(f"Registry lists file '{file_name}' but it does not exist at '{file_path}'")
+        
         skip_pages = registry_map.get(file_name)
 
         doc = pyMupdfClient.Document(str(file_path))
@@ -299,12 +305,12 @@ def verify_hyphenated_in_corpus(corpus, candidates_location: str = 'hyphenated_c
 
 if __name__ == '__main__':
     import argparse
-    parser = argparse.ArgumentParser(description='Extract text from PDF files')
-    parser.add_argument('--pdf-root', default='raw_pdfs', help='Directory containing PDF files')
+    parser = argparse.ArgumentParser(description='Extract text from PDF files listed in registry.json')
     parser.add_argument('--corpus-location', default='raw_corpus.json', help='Output corpus JSON file')
+    parser.add_argument('--registry', default='./registry.json', help='Path to registry.json file')
     args = parser.parse_args()
 
-    corpus = extract(pdf_root_dir=args.pdf_root, corpus_location=args.corpus_location)
+    corpus = extract(registry_path=args.registry, corpus_location=args.corpus_location)
     
     print("\n=== Illegal characters report ===")
     get_illegal_chars_report()
