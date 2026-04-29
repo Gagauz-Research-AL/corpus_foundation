@@ -8,6 +8,12 @@ try:
 except ImportError:
     import fitz as pyMupdfClient
 
+from enum import Enum
+class Filter_word_result_enum(Enum):
+    YES = "Yes"
+    NO = "No"
+    PARTIAL = "Partial"
+
 
 _illegal_chars = {}
 
@@ -77,28 +83,23 @@ def _load_transformations():
 def _filter_word(word, allowed_chars, allowed_patterns):
     forbidden_chars = [c for c in word if c not in allowed_chars]
     
-    matches_pattern = False
     if allowed_patterns:
         for pattern in allowed_patterns:
             if pattern.fullmatch(word):
-                matches_pattern = True
-                break
-    
-    if matches_pattern:
-        return True
-    
+                return Filter_word_result_enum.YES
+
     if len(forbidden_chars) == 0:
-        return True
+        return Filter_word_result_enum.YES
     elif len(forbidden_chars) == len(word):
         print(f"not allowed: '{word}'")
-        return False
+        return Filter_word_result_enum.NO
     else:
         for c in forbidden_chars:
             if _illegal_chars.get(c) is None:
                 _illegal_chars[c] = set()
             _illegal_chars[c].add(word)
         print(f"Illegal character found: '{word}'")
-        return False
+        return Filter_word_result_enum.PARTIAL
 
 
 def _fix_hyphenated_words(hyphenated_words, filtered_words_list):
@@ -134,35 +135,40 @@ def process_text(text):
     # Process word by word
     words = text.split()
     filtered_words = [] 
-    hyphenated_candidates = []
-    hyphenated_word_candidates = []
+    hyphenated_pairs = []  # Store (left, right) tuples
     
-    for idx, word in enumerate(words):
+    i = 0
+    while i < len(words):
+        word = words[i]
         is_allowed = _filter_word(word, allowed_chars, allowed_patterns)
-        if is_allowed:
+        if is_allowed == Filter_word_result_enum.YES:
             filtered_words.append(word)
-        elif word.endswith("-"):
-            # Only process if there's a next word
-            if idx + 1 < len(words):
-                left_part = word[:-1]  # remove trailing hyphen
-                right_part = words[idx + 1]
-                hyphenated_candidates.append({
-                    'left': left_part,
-                    'right': right_part
-                })
-                # Build candidate for dehyphenisation check
-                hyphenated_word_candidates.append(left_part + right_part)
+            i += 1
+        elif word.endswith("-") and len(word) > 1:
+
+            if is_allowed == Filter_word_result_enum.PARTIAL:
+                hyphenated_pairs.append((word[:-1], words[i + 1]))
+                i += 2
             else:
-                print(f"Warning: trailing hyphenated word with no following word: {word}")
-        else: 
-            continue
-    
-    # Dehyphenise: check if combined word exists in filtered words
-    dehyphenised = _fix_hyphenated_words(hyphenated_word_candidates, filtered_words)
-    filtered_words += dehyphenised
+                i += 1
+        else:
+            i += 1
+
+
+    # Dehyphenise: only output candidates that failed dehyphenisation
+    hyphenated_candidates = []
+    for left_part, right_part in hyphenated_pairs:
+        combined = left_part + right_part
+        if combined in filtered_words:
+            print(f"successfully dehyphenised: {combined}")
+        else:
+            hyphenated_candidates.append({
+                'left': left_part,
+                'right': right_part
+            })
     
     final_text = ' '.join(filtered_words)
-    print(final_text)
+    print(f"final: {final_text}")
     return final_text, hyphenated_candidates
 
 
