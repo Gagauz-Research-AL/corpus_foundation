@@ -90,7 +90,7 @@ def _filter_word(word, allowed_chars, allowed_patterns):
 
     if len(forbidden_chars) == 0:
         return Filter_word_result_enum.YES
-    elif len(forbidden_chars) == len(word):
+    elif len(forbidden_chars) == len(word) or len(forbidden_chars) > 1 and word.endswith("-"):
         print(f"not allowed: '{word}'")
         return Filter_word_result_enum.NO
     else:
