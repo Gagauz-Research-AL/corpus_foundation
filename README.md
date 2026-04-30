@@ -10,9 +10,9 @@ PDF text extraction and cleanup pipeline for building a Gagauz language word ban
 
 This is a **3-stage pipeline**:
 
-1. **Stage 1** (`process_pdfs.py`): Scans PDFs, identifies low-text pages, writes `registry.json`
+1. **Stage 1** (`mark_files.py`): Scans PDFs, identifies low-text pages, writes `registry.json`
 2. **Stage 2** (`extract_text.py`): Reads registry.json as sole source of truth, extracts/cleans text from listed files, outputs corpus + hyphenated candidates
-3. **Stage 3** (Future): Separate validation/processing for hyphenated candidates
+3. **Stage 3** (`dehyphenise.py`): Validates hyphenated candidates (exact case → lowercase), outputs dehyphenised corpus
 
 ---
 
@@ -26,6 +26,8 @@ This is a **3-stage pipeline**:
 | `transformations.txt` | String replacement rules for OCR error correction |
 | `registry.json` | Input: lists all processed files + pages that couldn't be ingested |
 | `skip.json` | Input (Stage 1): pages to exclude from quality checks (e.g., covers, ads) |
+| `dehyphenised_corpus.json` | Stage 3: corpus with dehyphenised_auto field |
+| `failed_dehyphenised.json` | Stage 3: candidates not found in corpus |
 
 ---
 
@@ -65,8 +67,10 @@ Multi-stage cleaning pipeline:
 
 ### 5. Output Generation
 - **Main corpus:** `raw_corpus.json` — verified clean words only
+- **Corpus with dehyphenisations:** `dehyphenised_corpus.json` — pages with dehyphenised_auto field  
+- **Failed candidates:** `failed_dehyphenised.json` — candidates not found in corpus  
 - **Candidates:** `hyphenated_candidates.json` — words requiring separate validation
-- **Console report:** Illegal characters encountered with example words
+- **Console report:** Illegal characters + dehyphenation statistics
 
 ---
 
@@ -81,7 +85,8 @@ Multi-stage cleaning pipeline:
       "pages": [
         {
           "text": "cleaned text content with verified words only",
-          "page_nr": 0
+          "page_nr": 0,
+          "dehyphenised_auto": [{"word": "combined_word", "case_type": "exact_case"}]
         }
       ]
     }
@@ -93,6 +98,27 @@ Multi-stage cleaning pipeline:
 - `pages`: Array of page objects with cleaned text
 - `text`: Space-separated verified words
 - `page_nr`: 0-based page index
+- **dehyphenised_auto** (optional): Array of dehyphenised matches found on this page
+
+### `failed_dehyphenised.json`
+```json
+{
+  "terms": [
+    {
+      "left": "exam",
+      "right": "ple",
+      "file_name": "example.pdf",
+      "page": 0
+    }
+  ]
+}
+```
+- `terms`: Array of hyphenated candidates not found in corpus
+- `left`: First part of word (before `-`)
+- `right`: Second part (word after hyphen)
+- `file_name`: Source PDF basename
+- `page`: 0-based page index where found
+- **Note:** Uses same schema as `hyphenated_candidates.json`
 
 ### `hyphenated_candidates.json`
 ```json
@@ -143,7 +169,7 @@ Multi-stage cleaning pipeline:
 
 ## Stage 1 Scripts
 
-### `process_pdfs.py`
+### `mark_files.py`
 These scripts perform PDF quality scanning:
 
 1. **Scan all PDFs** in `raw_pdfs/` directory recursively

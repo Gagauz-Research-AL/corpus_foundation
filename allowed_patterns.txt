@@ -1,2 +1,2 @@
 ^\d*-(ci|cı|cu|cü|di|dı|da|dä|du|dü|dan|dän|ta|tä|tan|tän|tu|tü|ti|tı|na|nä|nu|nü|u|i|si|sı|su|sü|nda|ndä|nin|nın|nar|när|nci|ncı|)$
-^[a-zäçêıöşţüA-ZÄÊÇIİÖŞŢÜ]{1,}-[a-zäçêıöşţüA-ZÄÊÇIİÖŞŢÜ]{1,}$
+^[a-zäçêıöşţüA-ZÄÊÇIİÖŞŢÜ]{2,}-[a-zäçêıöşţüA-ZÄÊÇIİÖŞŢÜ]{2,}$
