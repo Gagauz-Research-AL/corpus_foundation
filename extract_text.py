@@ -16,6 +16,8 @@ class Filter_word_result_enum(Enum):
 
 
 _illegal_chars = {}
+_hyphenated_count = 0
+_hyphenated_candidate_template = "<candidate><left>{left}</left><right>{right}</right></candidate>"
 
 
 def _apply_transformations(text, transformations):
@@ -112,7 +114,7 @@ def _fix_hyphenated_words(hyphenated_words, filtered_words_list):
 
 
 def process_text(text):
-    global _illegal_chars
+    global _illegal_chars, _hyphenated_count
     
     # Load allowed characters
     allowed_chars = _load_allowed_chars()
@@ -135,35 +137,27 @@ def process_text(text):
     # Process word by word
     words = text.split()
     filtered_words = [] 
-    hyphenated_pairs = []  # Store (left, right) tuples
     
     i = 0
     while i < len(words):
-        word = words[i]
+        word = words[i].strip()
         is_allowed = _filter_word(word, allowed_chars, allowed_patterns)
         if is_allowed == Filter_word_result_enum.YES:
             filtered_words.append(word)
             i += 1
         elif word.endswith("-") and len(word) > 1:
             if is_allowed == Filter_word_result_enum.PARTIAL and i + 1 < len(words):
-                hyphenated_pairs.append((word[:-1], words[i + 1]))
+                candidate_str = _hyphenated_candidate_template.format(left=word[:-1], right=words[i + 1])
+                filtered_words.append(candidate_str)
+                _hyphenated_count += 1
                 i += 2
             else:
                 i += 1
         else:
             i += 1
-
-
-    # Collect all hyphenated pairs as candidates (skip first-pass dehyphenisation)
-    hyphenated_candidates = []
-    for left_part, right_part in hyphenated_pairs:
-        hyphenated_candidates.append({
-            'left': left_part,
-            'right': right_part
-        })
     
     final_text = ' '.join(filtered_words)
-    return final_text, hyphenated_candidates
+    return final_text
 
 
 def get_illegal_chars_report():
@@ -211,11 +205,14 @@ def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_
     Returns:
         Extracted text data structure with files and pages
     """
+    global _hyphenated_count
+    _hyphenated_count = 0
+    
     registry_data = load_registry(registry_path)
     registry_map = build_skip_map(registry_data)
 
     corpus = {'files': []}
-    hyphenated_candidates = []
+    all_words = set()
 
     for file_entry in registry_data['files']:
         file_name = file_entry['file_name']
@@ -244,56 +241,59 @@ def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_
 
             page = doc[page_num]
             text = page.get_text()
-            cleaned_text, page_candidates = process_text(text)
+            cleaned_text = process_text(text)
             if cleaned_text.strip():
                 file_entry['pages'].append({
                     'text': cleaned_text,
                     'page_nr': page_num
                 })
-            
-            # Add file_name and page info to candidates
-            for candidate in page_candidates:
-                candidate['file_name'] = file_name
-                candidate['page'] = page_num
-                hyphenated_candidates.append(candidate)
+                words = cleaned_text.split()
+                for word in words:
+                    if not word.startswith('<candidate>'):
+                        all_words.add(word)
 
         doc.close()
+
+    corpus['metadata'] = {
+        'unique_words_count': len(all_words),
+        'hyphenated_candidates_count': _hyphenated_count
+    }
 
     # Write corpus after all files are processed
     with open(corpus_location, 'w', encoding='utf-8') as f:
         json.dump(corpus, f, indent=2, ensure_ascii=False)
 
-    # Write hyphenated candidates to file
-    candidates_output = {'terms': hyphenated_candidates}
-    with open('hyphenated_candidates.json', 'w', encoding='utf-8') as f:
-        json.dump(candidates_output, f, indent=2, ensure_ascii=False)
-    print(f"Wrote {len(hyphenated_candidates)} hyphenated candidates to hyphenated_candidates.json")
+    print(f"Total hyphenated candidates: {_hyphenated_count}")
 
     return corpus
 
 
-def verify_hyphenated_in_corpus(corpus, candidates_location: str = 'hyphenated_candidates.json'):
+def verify_hyphenated_in_corpus(corpus):
     """
     Check how many hyphenated candidates exist in the extracted word corpus.
-    Combines left+right for each candidate and checks against all words in the provided corpus.
-    Reuses in-memory corpus to minimize IO.
+    Extracts XML-tagged candidates from corpus text and checks combined forms.
     """
-    # Extract all words from the in-memory corpus
     all_words = set()
+    hyphenated_candidates = []
+
     for file_entry in corpus['files']:
         for page in file_entry['pages']:
             words = page['text'].split()
-            all_words.update(words)
-
-    # Load hyphenated candidates
-    with open(candidates_location, 'r', encoding='utf-8') as f:
-        candidates_data = json.load(f)
+            for word in words:
+                if word.startswith('<candidate>'):
+                    match = re.match(r'<candidate><left>([^<]+)</left><right>([^<]+)</right></candidate>', word)
+                    if match:
+                        left = match.group(1)
+                        right = match.group(2)
+                        hyphenated_candidates.append((left, right))
+                else:
+                    all_words.add(word)
 
     found_count = 0
-    total_count = len(candidates_data['terms'])
+    total_count = len(hyphenated_candidates)
 
-    for candidate in candidates_data['terms']:
-        combined = candidate['left'] + candidate['right']
+    for left, right in hyphenated_candidates:
+        combined = left + right
         if combined in all_words:
             found_count += 1
 
