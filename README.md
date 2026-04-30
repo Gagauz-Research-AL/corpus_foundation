@@ -13,6 +13,7 @@ This is a **3-stage pipeline**:
 1. **Stage 1** (`mark_files.py`): Scans PDFs, identifies low-text pages, writes `registry.json`
 2. **Stage 2** (`extract_text.py`): Reads registry.json as sole source of truth, extracts/cleans text from listed files, outputs corpus with XML-embedded hyphenated candidates
 3. **Stage 3** (`dehyphenise.py`): Validates hyphenated candidates (exact case → lowercase), outputs dehyphenised corpus
+4. **Stage 4** (`deromanise.py`): Replaces Romanian diacritics (șțȘȚ) with Gagauz equivalents (şţŞŢ) where verified in corpus
 
 ---
 

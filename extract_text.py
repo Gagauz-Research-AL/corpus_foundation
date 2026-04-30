@@ -147,9 +147,27 @@ def process_text(text):
             i += 1
         elif word.endswith("-") and len(word) > 1:
             if is_allowed == Filter_word_result_enum.PARTIAL and i + 1 < len(words):
-                candidate_str = _hyphenated_candidate_template.format(left=word[:-1], right=words[i + 1])
-                filtered_words.append(candidate_str)
-                _hyphenated_count += 1
+                left_part = word[:-1]
+                right_part = words[i + 1]
+
+                # Validate both parts
+                left_allowed = _filter_word(left_part, allowed_chars, allowed_patterns)
+                right_allowed = _filter_word(right_part, allowed_chars, allowed_patterns)
+
+                if left_allowed == Filter_word_result_enum.YES and right_allowed == Filter_word_result_enum.YES:
+                    # Both parts valid: create candidate
+                    candidate_str = _hyphenated_candidate_template.format(left=left_part, right=right_part)
+                    filtered_words.append(candidate_str)
+                    _hyphenated_count += 1
+                else:
+                    # Invalid pair: treat as illegal word
+                    print(f"Invalid word: '{word}'")
+                    for char in word:
+                        if char not in allowed_chars:
+                            if _illegal_chars.get(char) is None:
+                                _illegal_chars[char] = set()
+                            _illegal_chars[char].add(word)
+
                 i += 2
             else:
                 i += 1
