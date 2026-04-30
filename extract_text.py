@@ -268,40 +268,6 @@ def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_
     return corpus
 
 
-def verify_hyphenated_in_corpus(corpus):
-    """
-    Check how many hyphenated candidates exist in the extracted word corpus.
-    Extracts XML-tagged candidates from corpus text and checks combined forms.
-    """
-    all_words = set()
-    hyphenated_candidates = []
-
-    for file_entry in corpus['files']:
-        for page in file_entry['pages']:
-            words = page['text'].split()
-            for word in words:
-                if word.startswith('<candidate>'):
-                    match = re.match(r'<candidate><left>([^<]+)</left><right>([^<]+)</right></candidate>', word)
-                    if match:
-                        left = match.group(1)
-                        right = match.group(2)
-                        hyphenated_candidates.append((left, right))
-                else:
-                    all_words.add(word)
-
-    found_count = 0
-    total_count = len(hyphenated_candidates)
-
-    for left, right in hyphenated_candidates:
-        combined = left + right
-        if combined in all_words:
-            found_count += 1
-
-    print(f"Found {found_count} out of {total_count} hyphenated candidates in the word corpus")
-
-    return found_count, total_count
-
-
 if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(description='Extract text from PDF files listed in registry.json')
@@ -313,6 +279,3 @@ if __name__ == '__main__':
     
     print("\n=== Illegal characters report ===")
     get_illegal_chars_report()
-
-    print("\n=== Verifying hyphenated candidates in corpus ===")
-    verify_hyphenated_in_corpus(corpus)

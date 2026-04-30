@@ -5,7 +5,7 @@ from typing import Set, List, Dict, Any
 
 
 def load_corpus_words(corpus_path: str) -> Set[str]:
-    """Extract all unique words from the corpus JSON."""
+    """Extract all unique words from the corpus JSON, excluding XML-tagged candidates."""
     words = set()
     
     with open(corpus_path, 'r', encoding='utf-8') as f:
@@ -15,22 +15,40 @@ def load_corpus_words(corpus_path: str) -> Set[str]:
         for page in file_entry.get('pages', []):
             text = page.get('text', '')
             page_words = re.findall(r'\S+', text)
-            words.update(page_words)
+            for word in page_words:
+                if not word.startswith('<candidate>'):
+                    words.add(word)
     
     return words
 
 
-def load_hyphenated_candidates(candidates_path: str) -> List[Dict[str, Any]]:
-    """Load hyphenated candidates from JSON."""
-    with open(candidates_path, 'r', encoding='utf-8') as f:
-        data = json.load(f)
+def extract_candidates_from_corpus(corpus_data) -> List[Dict[str, Any]]:
+    """Extract XML-tagged hyphenated candidates from corpus text."""
+    candidates = []
+    pattern = re.compile(r'<candidate><left>([a-zäçêıöşţüșțxA-ZÄÊÇIİÖŞŢÜȚX]{2,})</left><right>([a-zäçêıöşţüșțxA-ZÄÊÇIİÖŞŢÜȚX]{2,})</right></candidate>')
     
-    terms = data.get('terms', [])
+    for file_entry in corpus_data.get('files', []):
+        file_name = file_entry['file_name']
+        for page in file_entry.get('pages', []):
+            page_nr = page['page_nr']
+            text = page.get('text', '')
+            words = re.findall(r'\S+', text)
+            
+            for word in words:
+                if word.startswith('<') and word.endswith('>'):
+                    match = pattern.fullmatch(word)
+                    if match:
+                        left, right = match.groups()
+                        candidates.append({
+                            'left': left,
+                            'right': right,
+                            'file_name': file_name,
+                            'page': page_nr
+                        })
+                    else:
+                        print(f"ERROR: Malformed XML candidate '{word}' in {file_name}, page {page_nr}")
     
-    if not terms:
-        print("No terms were loaded from hyphenated candidates file.")
-    
-    return terms
+    return candidates
 
 
 def match_candidates(
@@ -168,7 +186,7 @@ def save_dehyphenised_corpus(corpus_data, found_candidates, output_path='dehyphe
 
 
 def save_failed_dehyphenised(not_found_candidates, output_path='failed_dehyphenised.json'):
-    """Save not found candidates to failed_dehyphenised.json, matching hyphenated_candidates schema."""
+    """Save not found candidates to failed_dehyphenised.json."""
     terms = []
     for cand in not_found_candidates:
         terms.append({
@@ -185,7 +203,6 @@ def save_failed_dehyphenised(not_found_candidates, output_path='failed_dehypheni
 
 def main():
     corpus_path = 'raw_corpus.json'
-    candidates_path = 'hyphenated_candidates.json'
     
     print("Loading corpus...")
     with open(corpus_path, 'r', encoding='utf-8') as f:
@@ -194,8 +211,8 @@ def main():
     print("Loading corpus words...")
     corpus_words = load_corpus_words(corpus_path)
     
-    print("Loading hyphenated candidates...")
-    candidates = load_hyphenated_candidates(candidates_path)
+    print("Extracting hyphenated candidates from corpus...")
+    candidates = extract_candidates_from_corpus(corpus_data)
     
     print("Matching candidates...")
     found, not_found = match_candidates(corpus_words, candidates)

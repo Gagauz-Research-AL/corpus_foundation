@@ -11,7 +11,7 @@ PDF text extraction and cleanup pipeline for building a Gagauz language word ban
 This is a **3-stage pipeline**:
 
 1. **Stage 1** (`mark_files.py`): Scans PDFs, identifies low-text pages, writes `registry.json`
-2. **Stage 2** (`extract_text.py`): Reads registry.json as sole source of truth, extracts/cleans text from listed files, outputs corpus + hyphenated candidates
+2. **Stage 2** (`extract_text.py`): Reads registry.json as sole source of truth, extracts/cleans text from listed files, outputs corpus with XML-embedded hyphenated candidates
 3. **Stage 3** (`dehyphenise.py`): Validates hyphenated candidates (exact case → lowercase), outputs dehyphenised corpus
 
 ---
@@ -26,6 +26,7 @@ This is a **3-stage pipeline**:
 | `transformations.txt` | String replacement rules for OCR error correction |
 | `registry.json` | Input: lists all processed files + pages that couldn't be ingested |
 | `skip.json` | Input (Stage 1): pages to exclude from quality checks (e.g., covers, ads) |
+| `raw_corpus.json` | Stage 2: corpus with XML-embedded hyphenated candidates |
 | `dehyphenised_corpus.json` | Stage 3: corpus with dehyphenised_auto field |
 | `failed_dehyphenised.json` | Stage 3: candidates not found in corpus |
 
@@ -61,16 +62,15 @@ Multi-stage cleaning pipeline:
 
 ### 4. Hyphenated Word Handling
 - **Detection:** Words ending with `-` that contain illegal characters trigger hyphenated pair detection
-- **Storage:** Left/right parts saved as `{left, right}` tuples with file/page metadata
-- **Output:** Written to `hyphenated_candidates.json` (excluded from main corpus)
-- **Frequency:** Each occurrence creates a separate entry (frequency = count of matching entries)
+- **Storage:** Left/right parts embedded in corpus `text` fields as XML tags
+- **Format:** `<candidate><left>left_part</left><right>right_part</right></candidate>`
+- **Frequency:** Each occurrence is stored as a separate XML tag in the text
 
 ### 5. Output Generation
-- **Main corpus:** `raw_corpus.json` — verified clean words only
+- **Main corpus:** `raw_corpus.json` — verified clean words + XML-embedded hyphenated candidates
 - **Corpus with dehyphenisations:** `dehyphenised_corpus.json` — pages with dehyphenised_auto field  
 - **Failed candidates:** `failed_dehyphenised.json` — candidates not found in corpus  
-- **Candidates:** `hyphenated_candidates.json` — words requiring separate validation
-- **Console report:** Illegal characters + dehyphenation statistics
+- **Console report:** Illegal characters + malformed XML errors
 
 ---
 
@@ -79,12 +79,16 @@ Multi-stage cleaning pipeline:
 ### `raw_corpus.json`
 ```json
 {
+  "metadata": {
+    "unique_words_count": 12345,
+    "hyphenated_candidates_count": 567
+  },
   "files": [
     {
       "file_name": "example.pdf",
       "pages": [
         {
-          "text": "cleaned text content with verified words only",
+          "text": "cleaned text with <candidate><left>exam</left><right>ple</right></candidate> embedded",
           "page_nr": 0,
           "dehyphenised_auto": [{"word": "combined_word", "case_type": "exact_case"}]
         }
@@ -93,10 +97,13 @@ Multi-stage cleaning pipeline:
   ]
 }
 ```
+- `metadata`: Corpus-level statistics
+- `unique_words_count`: Count of unique non-candidate words
+- `hyphenated_candidates_count`: Total hyphenated candidate occurrences
 - `files`: Array of processed PDF entries
 - `file_name`: PDF basename
 - `pages`: Array of page objects with cleaned text
-- `text`: Space-separated verified words
+- `text`: Space-separated verified words; hyphenated candidates embedded as `<candidate><left>...</left><right>...</right></candidate>` XML tags
 - `page_nr`: 0-based page index
 - **dehyphenised_auto** (optional): Array of dehyphenised matches found on this page
 
@@ -118,27 +125,6 @@ Multi-stage cleaning pipeline:
 - `right`: Second part (word after hyphen)
 - `file_name`: Source PDF basename
 - `page`: 0-based page index where found
-- **Note:** Uses same schema as `hyphenated_candidates.json`
-
-### `hyphenated_candidates.json`
-```json
-{
-  "terms": [
-    {
-      "left": "exam",
-      "right": "ple",
-      "file_name": "example.pdf",
-      "page": 0
-    }
-  ]
-}
-```
-- `terms`: Array of hyphenated word candidates
-- `left`: First part of hyphenated word (before `-`)
-- `right`: Second part (word following the hyphenated part)
-- `file_name`: Source PDF basename
-- `page`: 0-based page index where candidate was found
-- **Frequency counting:** Each occurrence is a separate entry
 
 ### `registry.json` (Stage 1 Output / Stage 2 Input)
 ```json
@@ -184,9 +170,9 @@ These scripts perform PDF quality scanning:
 
 ## Key Design Decisions
 
-1. **Two-track output:** Main corpus contains only 100% verified words; hyphenated candidates reserved for separate validation pipeline
+1. **XML-embedded output:** Hyphenated candidates stored as `<candidate><left>...</left><right>...</right></candidate>` tags within corpus text fields
 
-2. **Frequency preservation:** Hyphenated candidates maintain occurrence count via separate list entries (not aggregated)
+2. **Frequency preservation:** Each hyphenated candidate occurrence is stored as a separate XML tag in the text
 
 3. **Fail-fast error handling:** Any PDF read error, missing config, or invalid registry throws exception immediately (no silent failures)
 
@@ -202,10 +188,10 @@ These scripts perform PDF quality scanning:
 
 ## Common Pitfalls
 
-- **Hyphenated candidates are intentional:** Not bugs — they're features for downstream validation
-- **Corpus is conservative:** Only 100% verified words included; uncertain cases separated
+- **Hyphenated candidates are intentional:** Not bugs — they're features stored as XML tags in corpus text
+- **Corpus is conservative:** Only 100% verified words included; uncertain cases embedded as `<candidate>` tags
 - **Registry lists all files:** Every processed PDF appears in registry.json — empty `unprocessed_pages` means success, not omission
 - **Registry `unprocessed_pages` = ingestion failures:** Marks pages that couldn't be read (low text), reserved for manual review or future OCR — not content filtering
-- **Frequency = list length:** Count hyphenated occurrences by filtering `terms` array, not via explicit count field
+- **Counting candidates:** Use `hyphenated_candidates_count` in metadata, or count XML tags in text fields
 
-- **Registry dependency:** `extract_text.py` depends entirely on `registry.json` — it does not scan directories for PDFs. Run `process_pdfs.py` first to generate registry.
+- **Registry dependency:** `extract_text.py` depends entirely on `registry.json` — it does not scan directories for PDFs. Run `mark_files.py` first to generate registry.
