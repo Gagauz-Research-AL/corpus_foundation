@@ -19,6 +19,48 @@ _illegal_chars = {}
 _hyphenated_count = 0
 _hyphenated_candidate_template = "<candidate><left>{left}</left><right>{right}</right></candidate>"
 
+# Regex to match punctuation (non-word, non-space characters)
+import re
+_PUNCTUATION_PATTERN = re.compile(r'^[^\w\s]+|[^\w\s]+$')
+
+def _strip_punctuation(word):
+    """Strip punctuation (non-word, non-space, non-hyphen chars) from both ends of word using regex."""
+    # Remove leading punctuation (preserve hyphens for hyphenated word detection)
+    word = re.sub(r'^[^\w\s-]+', '', word)
+    # Remove trailing punctuation (preserve hyphens for hyphenated word detection)
+    word = re.sub(r'[^\w\s-]+$', '', word)
+    return word
+
+
+def _split_leading_punctuation(word):
+    """Split word into (leading_punctuation, rest) using regex. Preserve hyphens."""
+    match = re.match(r'[^\w\s-]*', word)
+    if match:
+        leading = match.group()
+        return leading, word[len(leading):]
+    return '', word
+
+
+def _split_trailing_punctuation(word):
+    """Split word into (rest, trailing_punctuation) using regex. Preserve hyphens."""
+    match = re.search(r'[^\w\s-]*$', word)
+    if match:
+        trailing = match.group()
+        return word[:len(word) - len(trailing)], trailing
+    return word, ''
+
+
+def _strip_surrounding_punctuation(word):
+    """Strip leading and trailing punctuation using regex, return (clean_word, leading_punct, trailing_punct). Preserve hyphens."""
+    leading_match = re.match(r'[^\w\s-]*', word)
+    trailing_match = re.search(r'[^\w\s-]*$', word)
+    
+    leading = leading_match.group() if leading_match else ''
+    trailing = trailing_match.group() if trailing_match else ''
+    
+    clean = word[len(leading):len(word) - len(trailing)] if trailing else word[len(leading):]
+    return clean, leading, trailing
+
 
 def _apply_transformations(text, transformations):
     for line in transformations:
@@ -100,17 +142,8 @@ def _filter_word(word, allowed_chars, allowed_patterns):
             if _illegal_chars.get(c) is None:
                 _illegal_chars[c] = set()
             _illegal_chars[c].add(word)
-        print(f"Illegal character found: '{word}'")
+        #print(f"Illegal character found: '{word}'")
         return Filter_word_result_enum.PARTIAL
-
-
-def _fix_hyphenated_words(hyphenated_words, filtered_words_list):
-    result = []
-    for candidate in hyphenated_words:
-        if candidate in filtered_words_list:
-            result.append(candidate)
-            print(f"found hyphenated word: {candidate}")
-    return result
 
 
 def process_text(text):
@@ -141,38 +174,61 @@ def process_text(text):
     i = 0
     while i < len(words):
         word = words[i].strip()
-        is_allowed = _filter_word(word, allowed_chars, allowed_patterns)
-        if is_allowed == Filter_word_result_enum.YES:
-            filtered_words.append(word)
-            i += 1
-        elif word.endswith("-") and len(word) > 1:
-            if is_allowed == Filter_word_result_enum.PARTIAL and i + 1 < len(words):
-                left_part = word[:-1]
-                right_part = words[i + 1]
-
-                # Validate both parts
-                left_allowed = _filter_word(left_part, allowed_chars, allowed_patterns)
-                right_allowed = _filter_word(right_part, allowed_chars, allowed_patterns)
-
-                if left_allowed == Filter_word_result_enum.YES and right_allowed == Filter_word_result_enum.YES:
-                    # Both parts valid: create candidate
-                    candidate_str = _hyphenated_candidate_template.format(left=left_part, right=right_part)
-                    filtered_words.append(candidate_str)
-                    _hyphenated_count += 1
-                else:
-                    # Invalid pair: treat as illegal word
-                    print(f"Invalid word: '{word}'")
-                    for char in word:
-                        if char not in allowed_chars:
-                            if _illegal_chars.get(char) is None:
-                                _illegal_chars[char] = set()
-                            _illegal_chars[char].add(word)
-
+        
+        # Strip leading/trailing punctuation for validation, but keep original for output
+        word_clean, leading_punct, trailing_punct = _strip_surrounding_punctuation(word)
+        
+        # Check for hyphenated words first (before pattern matching overrides)
+        # A hyphenated word ends with '-' and has content before the hyphen
+        is_hyphenated = word_clean.endswith("-") and len(word_clean) > 1 and any(c in allowed_chars for c in word_clean[:-1])
+        
+        if is_hyphenated and i + 1 < len(words):
+            # This is a potential hyphenated word - handle separately
+            # Left part is the word without the trailing '-'
+            left_word = word_clean[:-1]
+            
+            # Split punctuation from left part
+            left_prefix, left_clean = _split_leading_punctuation(left_word)
+            
+            # Get the right word (next word)
+            right_word = words[i + 1]
+            right_clean, right_suffix = _split_trailing_punctuation(right_word)
+            
+            # Validate both clean parts
+            left_allowed = _filter_word(left_clean, allowed_chars, allowed_patterns)
+            right_allowed = _filter_word(right_clean, allowed_chars, allowed_patterns)
+            
+            if left_allowed == Filter_word_result_enum.YES and right_allowed == Filter_word_result_enum.YES:
+                # Both parts valid: create candidate with punctuation preserved outside
+                candidate_str = (leading_punct +
+                               _hyphenated_candidate_template.format(left=left_clean, right=right_clean) +
+                               right_suffix)
+                filtered_words.append(candidate_str)
+                _hyphenated_count += 1
                 i += 2
             else:
-                i += 1
-        else:
+                # Invalid pair: treat as illegal word
+                for char in word:
+                    if char not in allowed_chars:
+                        if _illegal_chars.get(char) is None:
+                            _illegal_chars[char] = set()
+                        _illegal_chars[char].add(word)
+                i += 2
+        elif is_hyphenated:
+            # Word ends with hyphen but no next word
             i += 1
+        else:
+            # Normal word (not ending with hyphen)
+            is_allowed = _filter_word(word_clean, allowed_chars, allowed_patterns)
+            if is_allowed == Filter_word_result_enum.YES:
+                # Save original word with punctuation preserved
+                filtered_words.append(word)
+                i += 1
+            else:
+                # Check for hyphen on right word (e.g., "exam -ple")
+                if i + 1 < len(words) and words[i + 1].startswith('-') and len(words[i + 1]) > 1:
+                    print(f"Hyphen on right word: '{word}' + '{words[i + 1]}'")
+                i += 1
     
     final_text = ' '.join(filtered_words)
     return final_text
@@ -181,7 +237,8 @@ def process_text(text):
 def get_illegal_chars_report():
     """Return sorted report of illegal characters with their associated words."""
     for char, word_set in sorted(_illegal_chars.items()):
-        print(f"'{char}':")
+        print("-"*10)
+        print(f"illegal group:'{char}':")
         for word in sorted(word_set):
             print(f"  '{word}'")
 
@@ -271,6 +328,7 @@ def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_
                         all_words.add(word)
 
         doc.close()
+        #break  # Debug: stop after first file
 
     corpus['metadata'] = {
         'unique_words_count': len(all_words),
