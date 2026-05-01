@@ -4,3 +4,8 @@ www\.[^\s<>\"]*
 ftp://[^\s<>\"]*
 file://[^\s<>\"]*
 [a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}
+// Source - https://stackoverflow.com/a/3809435
+// Posted by Daveo, modified by community. See post 'Timeline' for change history
+// Retrieved 2026-05-02, License - CC BY-SA 4.0
+
+(http|https)?:\/\/(www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*)

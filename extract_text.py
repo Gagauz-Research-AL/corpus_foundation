@@ -23,33 +23,6 @@ _hyphenated_candidate_template = "<candidate><left>{left}</left><right>{right}</
 import re
 _PUNCTUATION_PATTERN = re.compile(r'^[^\w\s]+|[^\w\s]+$')
 
-def _strip_punctuation(word):
-    """Strip punctuation (non-word, non-space, non-hyphen chars) from both ends of word using regex."""
-    # Remove leading punctuation (preserve hyphens for hyphenated word detection)
-    word = re.sub(r'^[^\w\s-]+', '', word)
-    # Remove trailing punctuation (preserve hyphens for hyphenated word detection)
-    word = re.sub(r'[^\w\s-]+$', '', word)
-    return word
-
-
-def _split_leading_punctuation(word):
-    """Split word into (leading_punctuation, rest) using regex. Preserve hyphens."""
-    match = re.match(r'[^\w\s-]*', word)
-    if match:
-        leading = match.group()
-        return leading, word[len(leading):]
-    return '', word
-
-
-def _split_trailing_punctuation(word):
-    """Split word into (rest, trailing_punctuation) using regex. Preserve hyphens."""
-    match = re.search(r'[^\w\s-]*$', word)
-    if match:
-        trailing = match.group()
-        return word[:len(word) - len(trailing)], trailing
-    return word, ''
-
-
 def _strip_surrounding_punctuation(word):
     """Strip leading and trailing punctuation using regex, return (clean_word, leading_punct, trailing_punct). Preserve hyphens."""
     leading_match = re.match(r'[^\w\s-]*', word)
@@ -182,17 +155,15 @@ def process_text(text):
         # A hyphenated word ends with '-' and has content before the hyphen
         is_hyphenated = word_clean.endswith("-") and len(word_clean) > 1 and any(c in allowed_chars for c in word_clean[:-1])
         
-        if is_hyphenated and i + 1 < len(words):
-            # This is a potential hyphenated word - handle separately
+        if is_hyphenated and i + 1 < len(words) and not any(c.isdigit() for c in word_clean[:-1]):
             # Left part is the word without the trailing '-'
             left_word = word_clean[:-1]
             
-            # Split punctuation from left part
-            left_prefix, left_clean = _split_leading_punctuation(left_word)
+            left_clean, left_prefix, _ = _strip_surrounding_punctuation(left_word)
             
             # Get the right word (next word)
             right_word = words[i + 1]
-            right_clean, right_suffix = _split_trailing_punctuation(right_word)
+            right_clean, _, right_suffix = _strip_surrounding_punctuation(right_word)
             
             # Validate both clean parts
             left_allowed = _filter_word(left_clean, allowed_chars, allowed_patterns)

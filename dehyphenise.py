@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 import json
 import re
+import string
 from typing import Set, List, Dict, Any
+
+
+# Blacklist of punctuation characters to strip from start/end of words only
+PUNCTUATION = string.punctuation + "«»—–…"
+
+def clean_word(word: str) -> str:
+    """Strip leading/trailing punctuation, return empty string if fully stripped."""
+    return word.strip(PUNCTUATION)
 
 
 def load_corpus_words(corpus_path: str) -> Set[str]:
@@ -17,7 +26,9 @@ def load_corpus_words(corpus_path: str) -> Set[str]:
             page_words = re.findall(r'\S+', text)
             for word in page_words:
                 if not word.startswith('<candidate>'):
-                    words.add(word)
+                    cleaned = clean_word(word)
+                    if cleaned:
+                        words.add(cleaned)
     
     return words
 
