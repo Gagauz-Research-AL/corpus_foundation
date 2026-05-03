@@ -25,10 +25,11 @@ This is a **3-stage pipeline**:
 | `allowed_patterns.txt` | Regex patterns for valid word structures (e.g., numbered suffixes) |
 | `not_allowed_patterns.txt` | Regex patterns to remove (URLs, emails, etc.) |
 | `transformations.txt` | String replacement rules for OCR error correction |
+| `known_hyphenated_word_patterns.txt` | Regex patterns for known hyphenated words (e.g., "Premyer-ministru") |
 | `registry.json` | Input: lists all processed files + pages that couldn't be ingested |
 | `skip.json` | Input (Stage 1): pages to exclude from quality checks (e.g., covers, ads) |
 | `raw_corpus.json` | Stage 2: corpus with XML-embedded hyphenated candidates |
-| `dehyphenised_corpus.json` | Stage 3: corpus with dehyphenised_auto field |
+| `dehyphenised_corpus.json` | Stage 3: corpus with dehyphenised_auto + dehyphenised_from_hyphenised fields |
 | `failed_dehyphenised.json` | Stage 3: candidates not found in corpus |
 
 ---
@@ -106,7 +107,38 @@ Multi-stage cleaning pipeline:
 - `pages`: Array of page objects with cleaned text
 - `text`: Space-separated verified words; hyphenated candidates embedded as `<candidate><left>...</left><right>...</right></candidate>` XML tags
 - `page_nr`: 0-based page index
-- **dehyphenised_auto** (optional): Array of dehyphenised matches found on this page
+- **dehyphenised_auto** (optional): Array of dehyphenised matches found on this page (exact/lowercase matches)
+
+### `dehyphenised_corpus.json`
+```json
+{
+  "metadata": {
+    "unique_words_count": 12345,
+    "hyphenated_candidates_count": 567
+  },
+  "files": [
+    {
+      "file_name": "example.pdf",
+      "pages": [
+        {
+          "text": "cleaned text with <candidate> tags for unconfirmed words",
+          "page_nr": 0,
+          "dehyphenised_auto": [{"word": "combined_word", "case_type": "exact_case"}],
+          "dehyphenised_from_hyphenised": [{"word": "known-hyphenated", "match_type": "known_hyphenated"}]
+        }
+      ]
+    }
+  ]
+}
+```
+- Same structure as `raw_corpus.json` but with dehyphenised fields:
+- **dehyphenised_auto**: Words matched in corpus (exact case or lowercase)
+  - `word`: The combined word (without hyphen)
+  - `case_type`: Either "exact_case" or "lowercase"
+- **dehyphenised_from_hyphenised** (optional): Words confirmed by known hyphenated patterns
+  - `word`: The combined word with hyphen (e.g., "Premyer-ministru")
+  - `match_type`: Always "known_hyphenated"
+- **text**: Updated text with known hyphenated XML tags replaced; unconfirmed `<candidate>` tags remain
 
 ### `failed_dehyphenised.json`
 ```json
