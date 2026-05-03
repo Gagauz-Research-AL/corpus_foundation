@@ -8,6 +8,7 @@ try:
 except ImportError:
     import fitz as pyMupdfClient
 
+from utils import load_patterns_file, load_chars_whitelist, _read_file_lines
 from enum import Enum
 class Filter_word_result_enum(Enum):
     YES = "Yes"
@@ -17,11 +18,34 @@ class Filter_word_result_enum(Enum):
 
 _illegal_chars = {}
 _hyphenated_count = 0
+_allowed_chars = None
+_allowed_patterns = None
+_not_allowed_patterns = None
+_transformations = None
 _hyphenated_candidate_template = "<candidate><left>{left}</left><right>{right}</right></candidate>"
 
 # Regex to match punctuation (non-word, non-space characters)
 import re
 _PUNCTUATION_PATTERN = re.compile(r'^[^\w\s]+|[^\w\s]+$')
+
+
+# def _split_leading_punctuation(word):
+#     """Split word into (leading_punctuation, rest) using regex. Preserve hyphens."""
+#     match = re.match(r'[^\w\s-]*', word)
+#     if match:
+#         leading = match.group()
+#         return leading, word[len(leading):]
+#     return '', word
+
+
+# def _split_trailing_punctuation(word):
+#     """Split word into (rest, trailing_punctuation) using regex. Preserve hyphens."""
+#     match = re.search(r'[^\w\s-]*$', word)
+#     if match:
+#         trailing = match.group()
+#         return word[:len(word) - len(trailing)], trailing
+#     return word, ''
+
 
 def _strip_surrounding_punctuation(word):
     """Strip leading and trailing punctuation using regex, return (clean_word, leading_punct, trailing_punct). Preserve hyphens."""
@@ -35,8 +59,8 @@ def _strip_surrounding_punctuation(word):
     return clean, leading, trailing
 
 
-def _apply_transformations(text, transformations):
-    for line in transformations:
+def _apply_transformations(text):
+    for line in _transformations:
         parts = line.split('->')
         from_str = parts[0].strip()
         to_str = parts[1].strip()
@@ -46,31 +70,15 @@ def _apply_transformations(text, transformations):
     return text
 
 
-def _load_allowed_chars():
-    with open('allowed_chars.txt', 'r', encoding='utf-8') as f:
-        content = f.read().strip()
-        allowed_chars = set(''.join(content.split('\n')))
-    return allowed_chars
 
 
-def _load_allowed_patterns():
-    allowed_patterns = []
-    with open('allowed_patterns.txt', 'r', encoding='utf-8') as f:
-        for line in f:
-            pattern_str = line.strip()
-            try:
-                allowed_patterns.append(re.compile(pattern_str))
-            except re.error:
-                pass
-    return allowed_patterns
 
-
-def _apply_not_allowed_pattern_removals(text, not_allowed_patterns):
+def _apply_not_allowed_pattern_removals(text):
     """Apply not allowed pattern removals before transformations"""
-    if not not_allowed_patterns:
+    if not _not_allowed_patterns:
         return text
-    
-    for pattern in not_allowed_patterns:
+
+    for pattern in _not_allowed_patterns:
         match = pattern.search(text)
         if match:
             # print(f"[Pattern removal]: {match.group()}: Cleaned text preview: {repr(text)}")
@@ -79,29 +87,11 @@ def _apply_not_allowed_pattern_removals(text, not_allowed_patterns):
     return text.strip()
 
 
-def _load_not_allowed_patterns():
-    not_allowed_patterns = []
-    with open('not_allowed_patterns.txt', 'r', encoding='utf-8') as f:
-        for line in f:
-            pattern_str = line.strip()
-            try:
-                not_allowed_patterns.append(re.compile(pattern_str))
-            except re.error:
-                pass
-    return not_allowed_patterns
+def _filter_word(word):
+    forbidden_chars = [c for c in word if c not in _allowed_chars]
 
-
-def _load_transformations():
-    with open('transformations.txt', 'r', encoding='utf-8') as f:
-        transformations = f.read().strip().split('\n')
-    return transformations
-
-
-def _filter_word(word, allowed_chars, allowed_patterns):
-    forbidden_chars = [c for c in word if c not in allowed_chars]
-    
-    if allowed_patterns:
-        for pattern in allowed_patterns:
+    if _allowed_patterns:
+        for pattern in _allowed_patterns:
             if pattern.fullmatch(word):
                 return Filter_word_result_enum.YES
 
@@ -119,78 +109,122 @@ def _filter_word(word, allowed_chars, allowed_patterns):
         return Filter_word_result_enum.PARTIAL
 
 
+def load_all_configs():
+    """Load all configuration files and set as module-level globals."""
+    global _allowed_chars, _allowed_patterns, _not_allowed_patterns, _transformations
+    
+    _allowed_chars = load_chars_whitelist('allowed_chars.txt')
+    _allowed_patterns = load_patterns_file('allowed_patterns.txt')
+    _not_allowed_patterns = load_patterns_file('not_allowed_patterns.txt')
+    _transformations = _read_file_lines('transformations.txt')
+
+
+def _process_hyphenated_pair(words, i, word_clean, leading_punct):
+    """
+    Process a potential hyphenated word pair.
+
+    Args:
+        words: List of words
+        i: Current index pointing to left word (ending with '-')
+        word_clean: Clean version of the left word (without leading/trailing punctuation)
+        leading_punct: Leading punctuation of the left word (original)
+
+    Returns:
+        dict: {
+            'candidate_added': bool,
+            'candidate': str or None,
+            'next_i': int,
+            'illegal_char_entries': list of (char, word) tuples,
+            'increment_hyphenated_count': bool
+        }
+    """
+    left_word = word_clean[:-1]  # Remove trailing '-'
+    left_clean, left_prefix, _ = _strip_surrounding_punctuation(left_word)
+
+    # Get the right word (next word)
+    right_word = words[i + 1]
+    right_clean, _, right_suffix = _strip_surrounding_punctuation(right_word)
+
+    # Validate both clean parts
+    left_allowed = _filter_word(left_clean)
+    right_allowed = _filter_word(right_clean)
+
+    result = {
+        'candidate_added': False,
+        'candidate': None,
+        'next_i': i + 2,
+        'illegal_char_entries': [],
+        'increment_hyphenated_count': False
+    }
+
+    if left_allowed == Filter_word_result_enum.YES and right_allowed == Filter_word_result_enum.YES:
+        # Both parts valid: create candidate with punctuation preserved
+        candidate_str = (leading_punct + left_prefix +
+                       _hyphenated_candidate_template.format(left=left_clean, right=right_clean) +
+                       right_suffix)
+        result['candidate_added'] = True
+        result['candidate'] = candidate_str
+        result['increment_hyphenated_count'] = True
+    else:
+        # Invalid pair: collect illegal chars from both left and right words
+        word = words[i].strip()
+        for char in word:
+            if char not in _allowed_chars:
+                result['illegal_char_entries'].append((char, word))
+
+        # Also check right word for illegal chars
+        for char in right_word:
+            if char not in _allowed_chars:
+                result['illegal_char_entries'].append((char, right_word))
+
+    return result
+
+
 def process_text(text):
     global _illegal_chars, _hyphenated_count
-    
-    # Load allowed characters
-    allowed_chars = _load_allowed_chars()
-    
-    # Load and compile allowed patterns
-    allowed_patterns = _load_allowed_patterns()
-    
-    # Load not allowed patterns (runs before transformations)
-    not_allowed_patterns = _load_not_allowed_patterns()
-    
+
     # Apply not allowed pattern removals first
-    text = _apply_not_allowed_pattern_removals(text, not_allowed_patterns)
-    
-    # Load transformations
-    transformations = _load_transformations()
-    
+    text = _apply_not_allowed_pattern_removals(text)
+
     # Apply text-level transformations (URLs already removed)
-    text = _apply_transformations(text, transformations)
-    
+    text = _apply_transformations(text)
+
     # Process word by word
     words = text.split()
-    filtered_words = [] 
-    
+    filtered_words = []
+
     i = 0
     while i < len(words):
         word = words[i].strip()
-        
+
         # Strip leading/trailing punctuation for validation, but keep original for output
         word_clean, leading_punct, trailing_punct = _strip_surrounding_punctuation(word)
-        
+
         # Check for hyphenated words first (before pattern matching overrides)
         # A hyphenated word ends with '-' and has content before the hyphen
-        is_hyphenated = word_clean.endswith("-") and len(word_clean) > 1 and any(c in allowed_chars for c in word_clean[:-1])
-        
+        is_hyphenated = word_clean.endswith("-") and len(word_clean) > 1 and any(c in _allowed_chars for c in word_clean[:-1])
+
         if is_hyphenated and i + 1 < len(words) and not any(c.isdigit() for c in word_clean[:-1]):
-            # Left part is the word without the trailing '-'
-            left_word = word_clean[:-1]
-            
-            left_clean, left_prefix, _ = _strip_surrounding_punctuation(left_word)
-            
-            # Get the right word (next word)
-            right_word = words[i + 1]
-            right_clean, _, right_suffix = _strip_surrounding_punctuation(right_word)
-            
-            # Validate both clean parts
-            left_allowed = _filter_word(left_clean, allowed_chars, allowed_patterns)
-            right_allowed = _filter_word(right_clean, allowed_chars, allowed_patterns)
-            
-            if left_allowed == Filter_word_result_enum.YES and right_allowed == Filter_word_result_enum.YES:
-                # Both parts valid: create candidate with punctuation preserved outside
-                candidate_str = (leading_punct +
-                               _hyphenated_candidate_template.format(left=left_clean, right=right_clean) +
-                               right_suffix)
-                filtered_words.append(candidate_str)
-                _hyphenated_count += 1
-                i += 2
+            result = _process_hyphenated_pair(words, i, word_clean, leading_punct)
+
+            if result['candidate_added']:
+                filtered_words.append(result['candidate'])
+                if result['increment_hyphenated_count']:
+                    _hyphenated_count += 1
             else:
-                # Invalid pair: treat as illegal word
-                for char in word:
-                    if char not in allowed_chars:
-                        if _illegal_chars.get(char) is None:
-                            _illegal_chars[char] = set()
-                        _illegal_chars[char].add(word)
-                i += 2
+                # Add illegal chars from both left and right words
+                for char, w in result['illegal_char_entries']:
+                    if _illegal_chars.get(char) is None:
+                        _illegal_chars[char] = set()
+                    _illegal_chars[char].add(w)
+
+            i = result['next_i']
         elif is_hyphenated:
             # Word ends with hyphen but no next word
             i += 1
         else:
             # Normal word (not ending with hyphen)
-            is_allowed = _filter_word(word_clean, allowed_chars, allowed_patterns)
+            is_allowed = _filter_word(word_clean)
             if is_allowed == Filter_word_result_enum.YES:
                 # Save original word with punctuation preserved
                 filtered_words.append(word)
@@ -200,7 +234,7 @@ def process_text(text):
                 if i + 1 < len(words) and words[i + 1].startswith('-') and len(words[i + 1]) > 1:
                     print(f"Hyphen on right word: '{word}' + '{words[i + 1]}'")
                 i += 1
-    
+
     final_text = ' '.join(filtered_words)
     return final_text
 
@@ -253,9 +287,12 @@ def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_
     """
     global _hyphenated_count
     _hyphenated_count = 0
-    
+
     registry_data = load_registry(registry_path)
     registry_map = build_skip_map(registry_data)
+
+    # Load all configs once before processing
+    load_all_configs()
 
     corpus = {'files': []}
     all_words = set()
@@ -264,12 +301,12 @@ def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_
         file_name = file_entry['file_name']
         directory = file_entry.get('directory', './raw_pdfs')
         file_path = os.path.join(directory, file_name)
-        
+
         print(f"\n=== Processing file: {file_name} ===")
-        
+
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"Registry lists file '{file_name}' but it does not exist at '{file_path}'")
-        
+
         skip_pages = registry_map.get(file_name)
 
         doc = pyMupdfClient.Document(str(file_path))

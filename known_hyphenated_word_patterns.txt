@@ -1,3 +1,13 @@
-^Premyer\-ministr\w*$
+^[Pp]remyer\-ministr\w*$
 ^Sankt-Peterburg$
-^alışveriş$
+^alış-veriş$
+^pres-konferenţ\w*$
+^master-klas$
+^biri-birinä$
+^analar-bobalar$
+^ana-boba$
+^adım-adım$
+^alış-veriş\w*$
+^[IVCMDX]+\-[cdtn]([uaüäiı]|an|än)$
+^göz-göz\w*$
+^Valea-Perji\w*$
