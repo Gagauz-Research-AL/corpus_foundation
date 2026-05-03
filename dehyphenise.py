@@ -36,7 +36,7 @@ def load_corpus_words(corpus_path: str) -> Set[str]:
 def extract_candidates_from_corpus(corpus_data) -> List[Dict[str, Any]]:
     """Extract XML-tagged hyphenated candidates from corpus text."""
     candidates = []
-    pattern = re.compile(r'<candidate><left>([a-zäçêıöşţüșțxA-ZÄÊÇIİÖŞŢÜȚX]{2,})</left><right>([a-zäçêıöşţüșțxA-ZÄÊÇIİÖŞŢÜȚX]{2,})</right></candidate>')
+    pattern = re.compile(r'<candidate><left>([^<]+)</left><right>([^<]+)</right></candidate>')
     
     for file_entry in corpus_data.get('files', []):
         file_name = file_entry['file_name']
@@ -54,7 +54,8 @@ def extract_candidates_from_corpus(corpus_data) -> List[Dict[str, Any]]:
                             'left': left,
                             'right': right,
                             'file_name': file_name,
-                            'page': page_nr
+                            'page': page_nr,
+                            'tag': word  # store full XML tag string for later replacement
                         })
                     else:
                         print(f"ERROR: Malformed XML candidate '{word}' in {file_name}, page {page_nr}")
@@ -89,7 +90,8 @@ def match_candidates(
             'right': right,
             'combined': combined,
             'file_name': candidate.get('file_name', ''),
-            'page': candidate.get('page', 0)
+            'page': candidate.get('page', 0),
+            'tag': candidate.get('tag', '')
         }
         
         if combined in corpus_words:
@@ -102,6 +104,29 @@ def match_candidates(
             not_found.append(match_info)
     
     return found, not_found
+
+
+def build_candidate_corpus(candidates: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Build {combined_word: count} dict from all extracted candidates."""
+    corpus = {}
+    for c in candidates:
+        combined = c['left'] + c['right']
+        corpus[combined] = corpus.get(combined, 0) + 1
+    return corpus
+
+
+def load_known_hyphenated_patterns(txt_path='known_hyphenated_word_patterns.txt'):
+    """Load known hyphenated word patterns from .txt file (one regex per line)."""
+    patterns = []
+    try:
+        with open(txt_path, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    patterns.append(re.compile(line))
+    except FileNotFoundError:
+        pass
+    return patterns
 
 
 def print_results(
@@ -168,8 +193,8 @@ def print_results(
     print("\n" + "=" * 80)
 
 
-def save_dehyphenised_corpus(corpus_data, found_candidates, output_path='dehyphenised_corpus.json'):
-    """Build and save dehyphenised_corpus.json with dehyphenised_auto per page."""
+def save_dehyphenised_corpus(corpus_data, found_candidates, confirmed_replacements=None, output_path='dehyphenised_corpus.json'):
+    """Build and save dehyphenised_corpus.json with dehyphenised_auto per page and replaced tags."""
     # Group found candidates by (file_name, page)
     grouped = {}
     for cand in found_candidates:
@@ -181,14 +206,24 @@ def save_dehyphenised_corpus(corpus_data, found_candidates, output_path='dehyphe
             'case_type': cand['match_type']
         })
     
-    # Iterate over corpus files and pages to add dehyphenised_auto
+    # Iterate over corpus files and pages to add dehyphenised_auto and replace tags
     for file_entry in corpus_data.get('files', []):
         file_name = file_entry['file_name']
         for page in file_entry.get('pages', []):
             page_nr = page['page_nr']
             key = (file_name, page_nr)
+            
+            # Add dehyphenised_auto field
             if key in grouped:
                 page['dehyphenised_auto'] = grouped[key]
+            
+            # Replace XML tags with confirmed words
+            if confirmed_replacements:
+                text = page.get('text', '')
+                for (rep_file, rep_page, tag, replacement) in confirmed_replacements:
+                    if rep_file == file_name and rep_page == page_nr:
+                        text = text.replace(tag, replacement)
+                page['text'] = text
     
     # Save to output path
     with open(output_path, 'w', encoding='utf-8') as f:
@@ -222,19 +257,99 @@ def main():
     print("Loading corpus words...")
     corpus_words = load_corpus_words(corpus_path)
     
+    print("Loading known hyphenated word patterns...")
+    known_patterns = load_known_hyphenated_patterns()
+    
     print("Extracting hyphenated candidates from corpus...")
     candidates = extract_candidates_from_corpus(corpus_data)
     
     print("Matching candidates...")
     found, not_found = match_candidates(corpus_words, candidates)
     
+    # Build candidate corpus for cross-candidate matching
+    candidate_corpus = build_candidate_corpus(candidates)
+    
+    # Track confirmed replacements: list of (file_name, page, tag, replacement)
+    confirmed_replacements = []
+    
+    # Add found candidates (exact/lowercase matches) to confirmed replacements
+    for cand in found:
+        combined = cand['combined']
+        tag = cand['tag']
+        replacement = combined  # no hyphen
+        confirmed_replacements.append((cand['file_name'], cand['page'], tag, replacement))
+    
+    # Check not_found candidates against other hyphenated candidates
+    print("\n" + "=" * 80)
+    print("CROSS-CANDIDATE MATCHES (not in main corpus, but found in other candidates)")
+    print("=" * 80)
+    
+    cross_matches = []  # list of (cand, adjusted)
+    known_hyphenated_matches = []  # list of (cand, adjusted)
+    
+    for cand in not_found:
+        combined = cand['left'] + cand['right']
+        combined_with_hyphen = f"{cand['left']}-{cand['right']}"
+        adjusted = candidate_corpus.get(combined, 0) - 1
+        if adjusted > 1:
+            # Check if matches known patterns (try both with and without hyphen)
+            is_known = False
+            for pattern in known_patterns:
+                if pattern.fullmatch(combined) or pattern.fullmatch(combined_with_hyphen):
+                    is_known = True
+                    break
+            if is_known:
+                known_hyphenated_matches.append((cand, adjusted))
+            else:
+                cross_matches.append((cand, adjusted))
+    
+    # Process regular cross-matches (group by unique combined word)
+    if cross_matches:
+        # Group by combined word with total count
+        grouped = {}
+        for cand, adjusted in cross_matches:
+            combined = cand['left'] + cand['right']
+            if combined not in grouped:
+                grouped[combined] = {'cand': cand, 'total': 0}
+            grouped[combined]['total'] += 1
+        
+        sorted_combined = sorted(grouped.items(), key=lambda x: (-candidate_corpus.get(x[0], 0), x[0]))
+        
+        print("\nREGULAR CROSS-CANDIDATE MATCHES:")
+        for combined, info in sorted_combined:
+            cand = info['cand']
+            total_occurrences = candidate_corpus.get(combined, 0)
+            print(f"    {combined:40} ← {cand['left']!r} + {cand['right']!r}  (total occurrences: {total_occurrences}, pages: {info['total']})")
+            # Add to confirmed replacements
+            confirmed_replacements.append((cand['file_name'], cand['page'], cand['tag'], combined))
+        print(f"\n    Total: {len(grouped)} unique words with regular cross-candidate matches")
+    
+    # Process known hyphenated matches
+    if known_hyphenated_matches:
+        known_hyphenated_matches.sort(key=lambda x: (-candidate_corpus.get(x[0]['left'] + x[0]['right'], 0), x[0]['left'] + x[0]['right']))
+        print("\nKNOWN HYPHENATED WORDS (matched cross-candidate, confirmed by patterns):")
+        for cand, adjusted in known_hyphenated_matches:
+            combined = cand['left'] + cand['right']
+            replacement = f"{cand['left']}-{cand['right']}"  # preserve hyphen
+            print(f"    {replacement:40} ← {cand['left']!r} + {cand['right']!r}  (adjusted count: {adjusted})")
+            # Add to confirmed replacements with hyphen
+            confirmed_replacements.append((cand['file_name'], cand['page'], cand['tag'], replacement))
+        print(f"\n    Total: {len(known_hyphenated_matches)} known hyphenated words")
+    
+    if not cross_matches and not known_hyphenated_matches:
+        print("    No cross-candidate matches found.")
+    print("=" * 80)
+    
     print_results(found, not_found, corpus_words)
     
     print("Saving dehyphenised corpus...")
-    save_dehyphenised_corpus(corpus_data, found)
+    save_dehyphenised_corpus(corpus_data, found, confirmed_replacements)
     
     print("Saving failed dehyphenised candidates...")
-    save_failed_dehyphenised(not_found)
+    # Exclude known hyphenated matches from failed dehyphenised
+    known_combined = {cand['left'] + cand['right'] for cand, _ in known_hyphenated_matches}
+    filtered_not_found = [c for c in not_found if c['left'] + c['right'] not in known_combined]
+    save_failed_dehyphenised(filtered_not_found)
 
 
 if __name__ == '__main__':
