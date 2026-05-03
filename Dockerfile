@@ -4,6 +4,7 @@ WORKDIR /workspace
 
 # Install dependencies
 RUN pip install --no-cache-dir PyMuPDF
+RUN pip install --no-cache-dir sentencepiece==0.2.1
 
 # Copy the script
 COPY process_pdfs.py /workspace/process_pdfs.py

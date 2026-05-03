@@ -219,6 +219,40 @@ These scripts perform PDF quality scanning:
 
 ---
 
+## SentencePiece Model Training (sentence-piece.py)
+
+Trains a SentencePiece Unigram model on the Gagauz corpus for subword tokenization.
+
+### Usage
+```bash
+python3 sentence_piece.py
+```
+
+### Input
+- `deromanised_corpus.json` - The corpus after Romanian diacritic replacement
+
+### Output
+- `gagauz_slm_root.model` - Trained SentencePiece model (Unigram)
+- `gagauz_slm_root.vocab` - Vocabular (8000 pieces)
+
+### Processing Steps
+1. Reads `deromanised_corpus.json`
+2. **Filters out** `<candidate>...</candidate>` XML tags from text
+3. **Splits text into sentences** using rule: ends with dot (`.`) + next starts with capital letter
+4. Trains Unigram model with:
+   - `vocab_size=8000`
+   - `model_type='unigram'` (good for linguistic roots)
+   - `byte_fallback=True` (handles special characters)
+   - `split_by_whitespace=True` (prevents cross-word merging)
+   - Custom quote symbols: `„`, `"`, `«`, `»`
+
+### Notes
+- Sentence splitting creates ~41K sentences from 1122 pages
+- All XML tags are removed before training (only clean text used)
+- Model can encode/decode Gagauz text with high fidelity
+
+---
+
 ## Common Pitfalls
 
 - **Hyphenated candidates are intentional:** Not bugs — they're features stored as XML tags in corpus text
