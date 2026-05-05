@@ -88,25 +88,18 @@ def _apply_not_allowed_pattern_removals(text):
 
 
 def _filter_word(word):
-    forbidden_chars = [c for c in word if c not in _allowed_chars]
-
-    if _allowed_patterns:
-        for pattern in _allowed_patterns:
-            if pattern.fullmatch(word):
-                return Filter_word_result_enum.YES
-
-    if len(forbidden_chars) == 0:
+    if all(c in _allowed_chars for c in word):
         return Filter_word_result_enum.YES
-    elif len(forbidden_chars) == len(word) or len(forbidden_chars) > 1 and word.endswith("-"):
-        print(f"not allowed: '{word}'")
-        return Filter_word_result_enum.NO
-    else:
-        for c in forbidden_chars:
+    
+    # Collect illegal characters for the report
+    for c in word:
+        if c not in _allowed_chars:
             if _illegal_chars.get(c) is None:
                 _illegal_chars[c] = set()
             _illegal_chars[c].add(word)
-        #print(f"Illegal character found: '{word}'")
-        return Filter_word_result_enum.PARTIAL
+
+        # print(f"Illegal character found: '{word}'")
+    return Filter_word_result_enum.NO
 
 
 def load_all_configs():

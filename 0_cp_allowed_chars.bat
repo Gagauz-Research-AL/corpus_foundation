@@ -1,0 +1,1 @@
+docker cp allowed_chars.txt opencode:/workspace/corpus_foundation
