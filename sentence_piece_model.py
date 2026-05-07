@@ -8,7 +8,7 @@ import re
 corpus_lines = []
 candidate_pattern = re.compile(r'<candidate>.*?</candidate>')
 
-def read_raw_corpus():
+def _read_raw_corpus():
     with open("deromanised_corpus.json", "r", encoding='utf-8') as file:
         js_data = json.load(file)
         for file_entry in js_data["files"]:
@@ -19,19 +19,12 @@ def read_raw_corpus():
 
                 if not text:
                     continue
-
-                # Split into sentences: ends with dot, next starts with capital letter
-                # Pattern: split on dots followed by space and capital letter
-                sentences = re.split(r'\.\s+(?=[A-ÄÊÇIİÖŞŢÜȚȘX])', text)
+                sentences = re.split(r'(?<=(?:\.|\?|!))\s+(?=[A-ÄÊÇIİÖŞŢÜȚȘX])', text)
 
                 for sent in sentences:
                     sent = sent.strip()
+                    #print("new sentence:"  + sent)
                     if sent:
-                        # Add back the dot if this sentence ended with one
-                        if not sent.endswith('.'):
-                            # Check if original had dot before split
-                            #if text.find(sent) > 0 and text[text.find(sent)-1] == '.':
-                            sent += '.'
                         corpus_lines.append(sent)
 
     print(f"Total sentences after splitting: {len(corpus_lines)}")
@@ -74,23 +67,23 @@ def create_model(corpus_file_name):
     # Clean up temp file
     os.unlink(corpus_file_name)
 
-# corpus_file_name = read_raw_corpus()
-# create_model(corpus_file_name)
+corpus_file_name = _read_raw_corpus()
+create_model(corpus_file_name)
 
-# Load your model
-sp = spm.SentencePieceProcessor(model_file='gagauz_slm_root.model')
-
-# Test a list of related words
-# test_words = ["șkolalar", "șkoladan", "șkolaya", "șkolalarımızdan", "tutunmaa", "tutunları"]
-#
-# for word in test_words:
-#     print(f"{word} -> {sp.encode_as_pieces(word)}")
-
-while True:
-    print("pls enter word or sentence:")
-    input_str = input()
-
-    for word in input_str.split():
-        clean_word = word.encode('utf-8', 'surrogateescape').decode('utf-8', 'ignore')
-        print(f"[introduced | {repr(clean_word)}]")
-        print(f"{clean_word} -> {sp.encode_as_pieces(str(clean_word))}")
+def _test():
+  sp = spm.SentencePieceProcessor(model_file='gagauz_slm_root.model')
+  
+  # Test a list of related words
+  # test_words = ["șkolalar", "șkoladan", "șkolaya", "șkolalarımızdan", "tutunmaa", "tutunları"]
+  #
+  # for word in test_words:
+  #     print(f"{word} -> {sp.encode_as_pieces(word)}")
+  
+  while True:
+      print("pls enter word or sentence:")
+      input_str = input()
+  
+      for word in input_str.split():
+          clean_word = word.encode('utf-8', 'surrogateescape').decode('utf-8', 'ignore')
+          print(f"[introduced | {repr(clean_word)}]")
+          print(f"{clean_word} -> {sp.encode_as_pieces(str(clean_word))}")

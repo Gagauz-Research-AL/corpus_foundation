@@ -225,7 +225,7 @@ Trains a SentencePiece Unigram model on the Gagauz corpus for subword tokenizati
 
 ### Usage
 ```bash
-python3 sentence_piece.py
+python3 sentence_piece_model.py
 ```
 
 ### Input
