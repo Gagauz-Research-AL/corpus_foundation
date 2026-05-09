@@ -1,0 +1,23 @@
+dnf update
+#dnf install gcc
+dnf install build-essential
+dnf install cmake
+
+git clone https://github.com/Microsoft/vcpkg.git
+cd vcpkg
+./bootstrap-vcpkg.sh
+./vcpkg integrate install
+./vcpkg install kenlm
+cd ..
+
+dnf install -y boost-devel python3-devel eigen3 zlib-devel
+
+git clone https://github.com/kpu/kenlm.git
+cd kenlm
+mkdir -p build
+cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release
+make -j 4
+
+
+#dnf update python3
