@@ -1,3 +1,5 @@
+lm_validator/vcpkg/*
+lm_validator/kenlm/*
 # BEGIN corpus/PDF/env purge
 *.pdf
 .env
