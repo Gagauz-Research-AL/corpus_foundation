@@ -2,25 +2,93 @@
 import json
 import re
 import string
-from typing import Set, List, Dict, Any
+from typing import Set, List, Dict, Any, Optional
 
 
 # Blacklist of punctuation characters to strip from start/end of words only
 PUNCTUATION = string.punctuation + "«»—–…"
+
+# Characters that can be leading/trailing punctuation (not including hyphen)
+_NON_HYPHEN_PUNCT = re.compile(r'[^\w\s-]')
 
 def clean_word(word: str) -> str:
     """Strip leading/trailing punctuation, return empty string if fully stripped."""
     return word.strip(PUNCTUATION)
 
 
-def load_corpus_words(corpus_path: str) -> Set[str]:
+def _wrap_hyphenated_candidates(corpus_data: dict) -> dict:
+    """Scan text for hyphenated word patterns (word- + nextword) and wrap in <candidate> tags."""
+    for file_entry in corpus_data.get('files', []):
+        for page in file_entry.get('pages', []):
+            text = page.get('text', '')
+            if text:
+                page['text'] = _wrap_text(text)
+    return corpus_data
+
+
+def _wrap_text(text: str) -> str:
+    """Detect hyphenated pairs in text and replace with <candidate> tags."""
+    words = text.split()
+    result = []
+    i = 0
+
+    while i < len(words):
+        word = words[i]
+
+        # Strip leading non-hyphen punctuation
+        left_leading = _NON_HYPHEN_PUNCT.match(word)
+        left_leading = left_leading.group() if left_leading else ''
+        left_body = word[len(left_leading):]
+
+        # Strip trailing non-hyphen punctuation to check for trailing hyphen
+        left_trailing = _NON_HYPHEN_PUNCT.search(left_body)
+        left_trailing = left_trailing.group() if left_trailing else ''
+        left_core = left_body[:len(left_body) - len(left_trailing)] if left_trailing else left_body
+
+        if left_core.endswith('-') and len(left_core) > 1 and i + 1 < len(words):
+            left_clean = left_core[:-1]
+
+            right_word = words[i + 1]
+            right_leading = _NON_HYPHEN_PUNCT.match(right_word)
+            right_leading = right_leading.group() if right_leading else ''
+            right_body = right_word[len(right_leading):]
+            right_trailing = _NON_HYPHEN_PUNCT.search(right_body)
+            right_trailing = right_trailing.group() if right_trailing else ''
+            right_clean = right_body[:len(right_body) - len(right_trailing)] if right_trailing else right_body
+
+            # Skip candidate wrapping if either side contains digits (numbers, dates, series)
+            if any(c.isdigit() for c in left_clean) or any(c.isdigit() for c in right_clean):
+                result.append(word)
+                i += 1
+                continue
+
+            # Skip candidate wrapping for proper noun compounds (left ends lower, right starts upper)
+            if left_clean and right_clean and left_clean[-1].islower() and right_clean[0].isupper():
+                print(f"  [proper noun] skipping: '{word}' + '{right_word}' → '{left_clean}-{right_clean}'")
+                result.append(word)
+                i += 1
+                continue
+
+            tag = f"<candidate><left>{left_clean}</left><right>{right_clean}</right></candidate>"
+            result.append(left_leading + tag + right_trailing)
+            i += 2
+            continue
+
+        result.append(word)
+        i += 1
+
+    return ' '.join(result)
+
+
+def load_corpus_words(corpus_path: Optional[str] = None, corpus_data: Optional[dict] = None) -> Set[str]:
     """Extract all unique words from the corpus JSON, excluding XML-tagged candidates."""
     words = set()
-    
-    with open(corpus_path, 'r', encoding='utf-8') as f:
-        corpus = json.load(f)
-    
-    for file_entry in corpus.get('files', []):
+
+    if corpus_data is None:
+        with open(corpus_path, 'r', encoding='utf-8') as f:
+            corpus_data = json.load(f)
+
+    for file_entry in corpus_data.get('files', []):
         for page in file_entry.get('pages', []):
             text = page.get('text', '')
             page_words = re.findall(r'\S+', text)
@@ -29,7 +97,7 @@ def load_corpus_words(corpus_path: str) -> Set[str]:
                     cleaned = clean_word(word)
                     if cleaned:
                         words.add(cleaned)
-    
+
     return words
 
 
@@ -277,8 +345,11 @@ def main():
     with open(corpus_path, 'r', encoding='utf-8') as f:
         corpus_data = json.load(f)
     
+    print("Wrapping hyphenated candidates...")
+    corpus_data = _wrap_hyphenated_candidates(corpus_data)
+    
     print("Loading corpus words...")
-    corpus_words = load_corpus_words(corpus_path)
+    corpus_words = load_corpus_words(corpus_data=corpus_data)
     
     print("Loading known hyphenated word patterns...")
     known_patterns = load_known_hyphenated_patterns()

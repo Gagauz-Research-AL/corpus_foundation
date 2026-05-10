@@ -8,12 +8,12 @@ PDF text extraction and cleanup pipeline for building a Gagauz language word ban
 
 ## Pipeline Context
 
-This is a **3-stage pipeline**:
+This is a **4-stage pipeline**:
 
 1. **Stage 1** (`mark_files.py`): Scans PDFs, identifies low-text pages, writes `registry.json`
-2. **Stage 2** (`extract_text.py`): Reads registry.json as sole source of truth, extracts/cleans text from listed files, outputs corpus with XML-embedded hyphenated candidates
-3. **Stage 3** (`dehyphenise.py`): Validates hyphenated candidates (exact case → lowercase), outputs dehyphenised corpus
-4. **Stage 4** (`deromanise.py`): Replaces Romanian diacritics (șțȘȚ) with Gagauz equivalents (şţŞŢ) where verified in corpus
+2. **Stage 2** (`extract_text.py`): Reads registry.json as sole source of truth, extracts/cleans text from listed files, outputs corpus with optional page `status` field; supports `rejected_pages.json` for marking pages as rejected
+3. **Stage 3** (`dehyphenise.py`): Detects hyphenated word patterns, wraps them as `<candidate>` XML tags, validates candidates (exact case → lowercase), outputs dehyphenised corpus
+4. **Stage 4** (`deromanise.py`): Replaces Romanian diacritics (șțȘȚ) with Gagauz equivalents (şţŞŢ) where verified in corpus; tags unverified words with `<romanism>` tags
 
 ---
 
@@ -28,9 +28,13 @@ This is a **3-stage pipeline**:
 | `known_hyphenated_word_patterns.txt` | Regex patterns for known hyphenated words (e.g., "Premyer-ministru") |
 | `registry.json` | Input: lists all processed files + pages that couldn't be ingested |
 | `skip.json` | Input (Stage 1): pages to exclude from quality checks (e.g., covers, ads) |
-| `raw_corpus.json` | Stage 2: corpus with XML-embedded hyphenated candidates |
-| `dehyphenised_corpus.json` | Stage 3: corpus with dehyphenised_auto + dehyphenised_from_hyphenised fields |
+| `rejected_pages.json` | Input (Stage 2): pages to mark with status "Rejected" (human-in-the-loop rejection) |
+| `raw_corpus.json` | Stage 2: extracted + cleaned text corpus (no XML tags; pages have optional `status` field) |
+| `dehyphenised_corpus.json` | Stage 3: corpus with `<candidate>` XML tags, dehyphenised_auto + dehyphenised_from_hyphenised fields |
 | `failed_dehyphenised.json` | Stage 3: candidates not found in corpus |
+| `gagauz_slm_root.model` | SentencePiece model for tokenization |
+| `gagauz_slm_root.vocab` | Model vocabulary (~8000 pieces) |
+| `statistical_tools.py` | Token probability analysis tool |
 
 ---
 
@@ -43,14 +47,20 @@ This is a **3-stage pipeline**:
 - **All processed files appear in registry** — even if all pages were successfully ingested (empty `unprocessed_pages` array)
 - Fail-fast on missing or invalid registry file
 
-### 2. Text Extraction
+### 2. Rejected Pages Loading
+- Reads `rejected_pages.json` (optional) to identify pages rejected by human review
+- Pages listed in the reject file have `status: "Rejected"` in the output corpus
+- If a page is not in the reject file, the `status` field is omitted (interpreted as "New")
+- Rejected pages still have their text extracted — status is for downstream filtering only
+
+### 3. Text Extraction
 - Reads file list directly from `registry.json` entries (no directory scanning)
 - Uses PyMuPDF (`fitz`) to extract raw text per page
 - Skips pages listed in registry's `unprocessed_pages` (marked as low-quality/unreadable)
 - Constructs file paths by joining `directory` + `file_name` from each registry entry
 - Fails fast if a registry-listed file does not exist
 
-### 3. Text Cleanup
+### 4. Text Cleanup
 Multi-stage cleaning pipeline:
 
 **Stage 1 — Pattern Removal:** Remove URLs, emails, and other unwanted patterns via regex (`not_allowed_patterns.txt`)
@@ -62,17 +72,22 @@ Multi-stage cleaning pipeline:
 - Allowed pattern regexes (`allowed_patterns.txt`)
 - Words classified as: `YES` (include), `NO` (reject), `PARTIAL` (log for review)
 
-### 4. Hyphenated Word Handling
-- **Detection:** Words ending with `-` that contain illegal characters trigger hyphenated pair detection
-- **Storage:** Left/right parts embedded in corpus `text` fields as XML tags
+### 5. Output Generation (Stage 2)
+- **Main corpus:** `raw_corpus.json` — verified clean words, no XML tags
+
+### 6. Hyphenated Word Handling (Stage 3 — dehyphenise.py)
+- **Detection:** Words ending with `-` followed by another word trigger hyphenated pair detection
+- **Wrapping:** Detected pairs are wrapped in `<candidate>` XML tags in the text
 - **Format:** `<candidate><left>left_part</left><right>right_part</right></candidate>`
 - **Frequency:** Each occurrence is stored as a separate XML tag in the text
+- **Validation:** Detected candidates are validated against corpus words (exact case → lowercase)
+- **Known patterns:** Non-matching candidates checked against `known_hyphenated_word_patterns.txt` regex list
 
-### 5. Output Generation
-- **Main corpus:** `raw_corpus.json` — verified clean words + XML-embedded hyphenated candidates
-- **Corpus with dehyphenisations:** `dehyphenised_corpus.json` — pages with dehyphenised_auto field  
-- **Failed candidates:** `failed_dehyphenised.json` — candidates not found in corpus  
-- **Console report:** Illegal characters + malformed XML errors
+### 7. Deromanisation (Stage 4 — deromanise.py)
+- **Detection:** Words containing Romanian diacritics (șțȘȚ) are identified
+- **Replacement:** If the Gagauz-corrected word exists in the corpus, it's replaced
+- **Tagging:** Unverified words are wrapped in `<romanism>original_text</romanism>` tags for later review
+- **Skip:** Tokens already within `<candidate>` or `<romanism>` tags are not reprocessed
 
 ---
 
@@ -82,17 +97,20 @@ Multi-stage cleaning pipeline:
 ```json
 {
   "metadata": {
-    "unique_words_count": 12345,
-    "hyphenated_candidates_count": 567
+    "unique_words_count": 12345
   },
   "files": [
     {
       "file_name": "example.pdf",
       "pages": [
         {
-          "text": "cleaned text with <candidate><left>exam</left><right>ple</right></candidate> embedded",
-          "page_nr": 0,
-          "dehyphenised_auto": [{"word": "combined_word", "case_type": "exact_case"}]
+          "text": "cleaned text with no XML tags",
+          "page_nr": 0
+        },
+        {
+          "text": "rejected page text",
+          "page_nr": 1,
+          "status": "Rejected"
         }
       ]
     }
@@ -100,14 +118,13 @@ Multi-stage cleaning pipeline:
 }
 ```
 - `metadata`: Corpus-level statistics
-- `unique_words_count`: Count of unique non-candidate words
-- `hyphenated_candidates_count`: Total hyphenated candidate occurrences
+- `unique_words_count`: Count of unique words
 - `files`: Array of processed PDF entries
 - `file_name`: PDF basename
 - `pages`: Array of page objects with cleaned text
-- `text`: Space-separated verified words; hyphenated candidates embedded as `<candidate><left>...</left><right>...</right></candidate>` XML tags
+- `text`: Space-separated verified words; no XML tags (hyphenated candidates not yet processed)
 - `page_nr`: 0-based page index
-- **dehyphenised_auto** (optional): Array of dehyphenised matches found on this page (exact/lowercase matches)
+- **status** (optional): Omitted for "New" pages; `"Rejected"` if page was listed in `rejected_pages.json`
 
 ### `dehyphenised_corpus.json`
 ```json
@@ -131,6 +148,8 @@ Multi-stage cleaning pipeline:
   ]
 }
 ```
+- Hyphenated candidates are **detected and wrapped** in this stage (Stage 3)
+- `<candidate>` XML tags are embedded in the `text` field
 - Same structure as `raw_corpus.json` but with dehyphenised fields:
 - **dehyphenised_auto**: Words matched in corpus (exact case or lowercase)
   - `word`: The combined word (without hyphen)
@@ -186,7 +205,80 @@ Multi-stage cleaning pipeline:
 
 ---
 
+## Statistical Analysis Tools
+
+### `statistical_tools.py`
+Analyze token probability distribution in Gagauz sentences using pre-trained SentencePiece model.
+
+**Input Parameters:**
+- `sentence` (str): Gagauz text sentence to analyze (provided via CLI input)
+- `filename` (str, optional): JSON output file path (None for dict only)
+
+**Optional Parameters:**
+- `show_json_output`: Show JSON format (default: False)
+- `show_summary`: Show human-readable summary (default: False)
+
+**Behavior:**
+- Prompts user to enter a Gagauz sentence via terminal
+- If user presses Enter (empty input), defaults to: `'dilindä konyuş Moldova'`
+- Can analyze any Gagauz text in native format (with diacritics)
+
+**Usage Examples:**
+```bash
+# Interactive mode (waits for user input)
+python3 statistical_tools.py
+
+# Press Enter for default sentence
+# Or paste your own: python3 statistical_tools.py <<< "bu dilindä dilim"
+```
+
+**Output Structure:**
+```json
+{
+  "tokens": [
+    {
+      "piece": "▁dilindä",
+      "id": 427,
+      "score": -0.0008,
+      "prob": 0.999161,
+      "freq": 1,
+      "type": "individual_token"
+    },
+    ...
+  ],
+  "aggregated": {
+    "mean_probability": 0.987788,
+    "min_probability": 0.963428,
+    "max_probability": 1.0,
+    "true_sequence_probability": 0.939952,
+    "total_token_count": 5,
+    "chain_rule_formula": "P(seq) product from 5 tokens: P('▁dilindä') × P('▁kon') × P('yu') × P('ş') × P('▁Moldova')"
+  }
+}
+```
+
+**Output Schemas:**
+- `tokens`: Array of token objects
+  - `piece`: Token string from model vocabulary
+  - `id`: Internal model token ID (integer)
+  - `score`: Log probability score from model
+  - `prob`: Probability value (0-1 range)
+  - `freq`: Frequency weight (MVP: placeholder 1)
+  - `type`: Token type indicator
+
+- `aggregated`: Dictionary with statistical aggregations
+  - `mean_probability`: Mean probability across tokens
+  - `min_probability`: Minimum probability
+  - `max_probability`: Maximum probability
+  - `true_sequence_probability`: P(sequence) using chain rule formula
+  - `total_log_prob`: Sum of log probabilities
+  - `total_token_count`: Number of tokens analyzed
+  - `chain_rule_formula`: Human-readable formula string
+
+---
+
 ## Stage 1 Scripts
+
 
 ### `mark_files.py`
 These scripts perform PDF quality scanning:
@@ -203,19 +295,25 @@ These scripts perform PDF quality scanning:
 
 ## Key Design Decisions
 
-1. **XML-embedded output:** Hyphenated candidates stored as `<candidate><left>...</left><right>...</right></candidate>` tags within corpus text fields
+1. **Single responsibility:** `extract_text.py` handles extraction and cleanup only; hyphenated candidate detection is delegated to `dehyphenise.py` (Stage 3)
 
-2. **Frequency preservation:** Each hyphenated candidate occurrence is stored as a separate XML tag in the text
+2. **XML-embedded output:** Hyphenated candidates stored as `<candidate><left>...</left><right>...</right></candidate>` tags within corpus text fields, created by Stage 3
 
-3. **Fail-fast error handling:** Any PDF read error, missing config, or invalid registry throws exception immediately (no silent failures)
+3. **Frequency preservation:** Each hyphenated candidate occurrence is stored as a separate XML tag in the text
 
-4. **Registry as comprehensive log:** Lists **all** processed files — `unprocessed_pages` marks pages that couldn't be read (low text quality), reserved for manual review or future OCR
+4. **Fail-fast error handling:** Any PDF read error, missing config, or invalid registry throws exception immediately (no silent failures)
 
-5. **0-based page numbering:** Consistent throughout all outputs (registry, corpus, candidates)
+5. **Registry as comprehensive log:** Lists **all** processed files — `unprocessed_pages` marks pages that couldn't be read (low text quality), reserved for manual review or future OCR
 
-6. **Gagauz-specific filtering:** Character/pattern validation tailored for Gagauz language (Turkic language with Latin script + diacritics)
+6. **0-based page numbering:** Consistent throughout all outputs (registry, corpus, candidates)
 
-7. **Registry-as-source-of-truth:** Stage 2 (`extract_text.py`) reads files exclusively from `registry.json` — no automatic directory scanning, ensuring reproducible extraction runs
+7. **Gagauz-specific filtering:** Character/pattern validation tailored for Gagauz language (Turkic language with Latin script + diacritics)
+
+8. **Registry-as-source-of-truth:** Stage 2 (`extract_text.py`) reads files exclusively from `registry.json` — no automatic directory scanning, ensuring reproducible extraction runs
+
+9. **Rejected pages:** Human-in-the-loop rejection supported via `rejected_pages.json`; rejected pages retain their extracted text but marked with `status: "Rejected"` for downstream filtering
+
+10. **Romanism tagging:** Unverified Romanian-diacritic words wrapped in `<romanism>` tags by Stage 4 for later re-evaluation as the corpus grows
 
 ---
 
@@ -225,7 +323,7 @@ Trains a SentencePiece Unigram model on the Gagauz corpus for subword tokenizati
 
 ### Usage
 ```bash
-python3 sentence_piece_model.py
+python3 sentence_piece.py
 ```
 
 ### Input
@@ -233,7 +331,7 @@ python3 sentence_piece_model.py
 
 ### Output
 - `gagauz_slm_root.model` - Trained SentencePiece model (Unigram)
-- `gagauz_slm_root.vocab` - Vocabular (8000 pieces)
+- `gagauz_slm_root.vocab` - Vocabulary (8000 pieces)
 
 ### Processing Steps
 1. Reads `deromanised_corpus.json`
@@ -256,9 +354,11 @@ python3 sentence_piece_model.py
 ## Common Pitfalls
 
 - **Hyphenated candidates are intentional:** Not bugs — they're features stored as XML tags in corpus text
-- **Corpus is conservative:** Only 100% verified words included; uncertain cases embedded as `<candidate>` tags
+- **Corpus is conservative:** Only 100% verified words included; uncertain cases embedded as `<candidate>` tags (Stage 3)
 - **Registry lists all files:** Every processed PDF appears in registry.json — empty `unprocessed_pages` means success, not omission
 - **Registry `unprocessed_pages` = ingestion failures:** Marks pages that couldn't be read (low text), reserved for manual review or future OCR — not content filtering
-- **Counting candidates:** Use `hyphenated_candidates_count` in metadata, or count XML tags in text fields
+- **Counting candidates:** Count `<candidate>` XML tags in `dehyphenised_corpus.json` text fields
 
 - **Registry dependency:** `extract_text.py` depends entirely on `registry.json` — it does not scan directories for PDFs. Run `mark_files.py` first to generate registry.
+- **Status field:** Omitted for "New" pages; only written as `"status": "Rejected"` for pages in `rejected_pages.json`
+- **Romanism tags:** `<romanism>` tags in Stage 4 output mark words with Romanian diacritics that failed corpus verification; revisit these as the corpus grows

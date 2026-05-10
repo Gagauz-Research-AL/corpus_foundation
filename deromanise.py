@@ -20,14 +20,14 @@ def load_corpus(corpus_path: str) -> dict:
 
 
 def extract_all_words(corpus_data: dict) -> Set[str]:
-    """Extract all unique words from corpus text fields, excluding XML-tagged candidates."""
+    """Extract all unique words from corpus text fields, excluding XML-tagged candidates and romanisms."""
     words = set()
     for file_entry in corpus_data.get('files', []):
         for page in file_entry.get('pages', []):
             text = page.get('text', '')
             page_words = re.findall(r'\S+', text)
             for word in page_words:
-                if not word.startswith('<candidate>'):
+                if not word.startswith('<candidate>') and not word.startswith('<romanism>'):
                     words.add(word.lower())
     return words
 
@@ -45,11 +45,12 @@ def deromanise_word(word: str) -> str:
     return result
 
 
-def process_corpus(corpus_data: dict, word_set: Set[str]) -> Tuple[int, int, List[Dict], List[Dict], dict]:
+def process_corpus(corpus_data: dict, word_set: Set[str]) -> Tuple[int, int, int, List[Dict], List[Dict], dict]:
     """Process corpus, replacing Romanian diacritics with Gagauz equivalents where valid."""
     corpus = deepcopy(corpus_data)
     found_count = 0
     not_found_count = 0
+    romansim_count = 0
     found_list = []
     not_found_list = []
 
@@ -64,7 +65,7 @@ def process_corpus(corpus_data: dict, word_set: Set[str]) -> Tuple[int, int, Lis
             new_tokens = []
 
             for token in tokens:
-                if token.strip() and not token.startswith('<candidate>') and contains_romanian_diacritics(token):
+                if token.strip() and not token.startswith('<candidate>') and not token.startswith('<romanism>') and contains_romanian_diacritics(token):
                     corrected = deromanise_word(token)
 
                     # Track statistics and save conditionally
@@ -85,9 +86,10 @@ def process_corpus(corpus_data: dict, word_set: Set[str]) -> Tuple[int, int, Lis
                                 if entry.get('word') == token:
                                     entry['word'] = corrected
                     else:
-                        # FAILS verification → save original
-                        new_tokens.append(token)
+                        # FAILS verification → wrap in <romanism> tag
+                        new_tokens.append(f"<romanism>{token}</romanism>")
                         not_found_count += 1
+                        romansim_count += 1
                         not_found_list.append({
                             'original': token,
                             'corrected': corrected,
@@ -99,18 +101,19 @@ def process_corpus(corpus_data: dict, word_set: Set[str]) -> Tuple[int, int, Lis
 
             page['text'] = ''.join(new_tokens)
 
-    return found_count, not_found_count, found_list, not_found_list, corpus
+    return found_count, not_found_count, romansim_count, found_list, not_found_list, corpus
 
 
-def print_statistics(found: int, not_found: int, found_list: List[Dict], not_found_list: List[Dict]) -> None:
+def print_statistics(found: int, not_found: int, romansim_count: int, found_list: List[Dict], not_found_list: List[Dict]) -> None:
     """Print deromanisation results to console."""
     total = found + not_found
     print("=" * 80)
     print("DEROMANISATION RESULTS")
     print("=" * 80)
-    print(f"Found: {found}")
-    print(f"Not found: {not_found}")
+    print(f"Found (corrected): {found}")
+    print(f"Not found (tagged as <romanism>): {not_found}")
     print(f"Total checked: {total}")
+    print(f"<romanism> tags created: {romansim_count}")
     print("=" * 80)
 
     if found_list:
@@ -137,13 +140,13 @@ def main():
     word_set = extract_all_words(corpus)
 
     print("Processing corpus...")
-    found, not_found, found_list, not_found_list, processed = process_corpus(corpus, word_set)
+    found, not_found, romansim_count, found_list, not_found_list, processed = process_corpus(corpus, word_set)
 
     print(f"Saving deromanised corpus to {args.output}...")
     with open(args.output, 'w', encoding='utf-8') as f:
         json.dump(processed, f, indent=2, ensure_ascii=False)
 
-    print_statistics(found, not_found, found_list, not_found_list)
+    print_statistics(found, not_found, romansim_count, found_list, not_found_list)
 
 
 if __name__ == '__main__':

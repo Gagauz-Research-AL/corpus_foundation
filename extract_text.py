@@ -17,34 +17,10 @@ class Filter_word_result_enum(Enum):
 
 
 _illegal_chars = {}
-_hyphenated_count = 0
 _allowed_chars = None
 _allowed_patterns = None
 _not_allowed_patterns = None
 _transformations = None
-_hyphenated_candidate_template = "<candidate><left>{left}</left><right>{right}</right></candidate>"
-
-# Regex to match punctuation (non-word, non-space characters)
-import re
-_PUNCTUATION_PATTERN = re.compile(r'^[^\w\s]+|[^\w\s]+$')
-
-
-# def _split_leading_punctuation(word):
-#     """Split word into (leading_punctuation, rest) using regex. Preserve hyphens."""
-#     match = re.match(r'[^\w\s-]*', word)
-#     if match:
-#         leading = match.group()
-#         return leading, word[len(leading):]
-#     return '', word
-
-
-# def _split_trailing_punctuation(word):
-#     """Split word into (rest, trailing_punctuation) using regex. Preserve hyphens."""
-#     match = re.search(r'[^\w\s-]*$', word)
-#     if match:
-#         trailing = match.group()
-#         return word[:len(word) - len(trailing)], trailing
-#     return word, ''
 
 
 def _strip_surrounding_punctuation(word):
@@ -112,124 +88,24 @@ def load_all_configs():
     _transformations = _read_file_lines('transformations.txt')
 
 
-def _process_hyphenated_pair(words, i, word_clean, leading_punct):
-    """
-    Process a potential hyphenated word pair.
-
-    Args:
-        words: List of words
-        i: Current index pointing to left word (ending with '-')
-        word_clean: Clean version of the left word (without leading/trailing punctuation)
-        leading_punct: Leading punctuation of the left word (original)
-
-    Returns:
-        dict: {
-            'candidate_added': bool,
-            'candidate': str or None,
-            'next_i': int,
-            'illegal_char_entries': list of (char, word) tuples,
-            'increment_hyphenated_count': bool
-        }
-    """
-    left_word = word_clean[:-1]  # Remove trailing '-'
-    left_clean, left_prefix, _ = _strip_surrounding_punctuation(left_word)
-
-    # Get the right word (next word)
-    right_word = words[i + 1]
-    right_clean, _, right_suffix = _strip_surrounding_punctuation(right_word)
-
-    # Validate both clean parts
-    left_allowed = _filter_word(left_clean)
-    right_allowed = _filter_word(right_clean)
-
-    result = {
-        'candidate_added': False,
-        'candidate': None,
-        'next_i': i + 2,
-        'illegal_char_entries': [],
-        'increment_hyphenated_count': False
-    }
-
-    if left_allowed == Filter_word_result_enum.YES and right_allowed == Filter_word_result_enum.YES:
-        # Both parts valid: create candidate with punctuation preserved
-        candidate_str = (leading_punct + left_prefix +
-                       _hyphenated_candidate_template.format(left=left_clean, right=right_clean) +
-                       right_suffix)
-        result['candidate_added'] = True
-        result['candidate'] = candidate_str
-        result['increment_hyphenated_count'] = True
-    else:
-        # Invalid pair: collect illegal chars from both left and right words
-        word = words[i].strip()
-        for char in word:
-            if char not in _allowed_chars:
-                result['illegal_char_entries'].append((char, word))
-
-        # Also check right word for illegal chars
-        for char in right_word:
-            if char not in _allowed_chars:
-                result['illegal_char_entries'].append((char, right_word))
-
-    return result
-
-
 def process_text(text):
-    global _illegal_chars, _hyphenated_count
+    global _illegal_chars
 
-    # Apply not allowed pattern removals first
     text = _apply_not_allowed_pattern_removals(text)
 
-    # Apply text-level transformations (URLs already removed)
     text = _apply_transformations(text)
 
-    # Process word by word
     words = text.split()
     filtered_words = []
 
-    i = 0
-    while i < len(words):
-        word = words[i].strip()
+    for word in words:
+        word = word.strip()
+        word_clean, _, _ = _strip_surrounding_punctuation(word)
 
-        # Strip leading/trailing punctuation for validation, but keep original for output
-        word_clean, leading_punct, trailing_punct = _strip_surrounding_punctuation(word)
+        if _filter_word(word_clean) == Filter_word_result_enum.YES:
+            filtered_words.append(word)
 
-        # Check for hyphenated words first (before pattern matching overrides)
-        # A hyphenated word ends with '-' and has content before the hyphen
-        is_hyphenated = word_clean.endswith("-") and len(word_clean) > 1 and any(c in _allowed_chars for c in word_clean[:-1])
-
-        if is_hyphenated and i + 1 < len(words) and not any(c.isdigit() for c in word_clean[:-1]):
-            result = _process_hyphenated_pair(words, i, word_clean, leading_punct)
-
-            if result['candidate_added']:
-                filtered_words.append(result['candidate'])
-                if result['increment_hyphenated_count']:
-                    _hyphenated_count += 1
-            else:
-                # Add illegal chars from both left and right words
-                for char, w in result['illegal_char_entries']:
-                    if _illegal_chars.get(char) is None:
-                        _illegal_chars[char] = set()
-                    _illegal_chars[char].add(w)
-
-            i = result['next_i']
-        elif is_hyphenated:
-            # Word ends with hyphen but no next word
-            i += 1
-        else:
-            # Normal word (not ending with hyphen)
-            is_allowed = _filter_word(word_clean)
-            if is_allowed == Filter_word_result_enum.YES:
-                # Save original word with punctuation preserved
-                filtered_words.append(word)
-                i += 1
-            else:
-                # Check for hyphen on right word (e.g., "exam -ple")
-                if i + 1 < len(words) and words[i + 1].startswith('-') and len(words[i + 1]) > 1:
-                    print(f"Hyphen on right word: '{word}' + '{words[i + 1]}'")
-                i += 1
-
-    final_text = ' '.join(filtered_words)
-    return final_text
+    return ' '.join(filtered_words)
 
 
 def get_illegal_chars_report():
@@ -265,7 +141,22 @@ def build_skip_map(registry_data):
     return registry_map
 
 
-def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_corpus.json'):
+def load_rejected_pages(rejected_pages_path: str) -> dict:
+    """
+    Load rejected pages from JSON file.
+    Format: {"filename.pdf": [0, 1, 2], ...}
+    Returns {filename: {page_nums}} mapping.
+    Returns empty dict if file doesn't exist.
+    """
+    try:
+        with open(rejected_pages_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return {fname: set(pages) for fname, pages in data.items()}
+    except FileNotFoundError:
+        return {}
+
+
+def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_corpus.json', rejected_pages_path: str = 'rejected_pages.json'):
     """
     Extract text from PDF files listed in registry.json, failing fast on any error.
     Uses registry.json as the sole source of truth - no directory scanning.
@@ -274,17 +165,15 @@ def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_
     Args:
         registry_path: Path to registry.json file
         corpus_location: Output JSON file path for the extracted text corpus
+        rejected_pages_path: Path to rejected_pages.json file
 
     Returns:
         Extracted text data structure with files and pages
     """
-    global _hyphenated_count
-    _hyphenated_count = 0
-
     registry_data = load_registry(registry_path)
     registry_map = build_skip_map(registry_data)
+    rejected_map = load_rejected_pages(rejected_pages_path)
 
-    # Load all configs once before processing
     load_all_configs()
 
     corpus = {'files': []}
@@ -301,14 +190,15 @@ def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_
             raise FileNotFoundError(f"Registry lists file '{file_name}' but it does not exist at '{file_path}'")
 
         skip_pages = registry_map.get(file_name)
+        file_rejected_pages = rejected_map.get(file_name)
 
         doc = pyMupdfClient.Document(str(file_path))
 
-        file_entry = {
+        file_entry_out = {
             'file_name': file_name,
             'pages': []
         }
-        corpus['files'].append(file_entry)
+        corpus['files'].append(file_entry_out)
 
         for page_num in range(len(doc)):
             if skip_pages and page_num in skip_pages:
@@ -319,28 +209,25 @@ def extract(registry_path: str = './registry.json', corpus_location: str = 'raw_
             text = page.get_text()
             cleaned_text = process_text(text)
             if cleaned_text.strip():
-                file_entry['pages'].append({
+                page_entry = {
                     'text': cleaned_text,
                     'page_nr': page_num
-                })
-                words = cleaned_text.split()
-                for word in words:
-                    if not word.startswith('<candidate>'):
-                        all_words.add(word)
+                }
+                if file_rejected_pages and page_num in file_rejected_pages:
+                    page_entry['status'] = 'Rejected'
+
+                file_entry_out['pages'].append(page_entry)
+                for word in cleaned_text.split():
+                    all_words.add(word)
 
         doc.close()
-        #break  # Debug: stop after first file
 
     corpus['metadata'] = {
-        'unique_words_count': len(all_words),
-        'hyphenated_candidates_count': _hyphenated_count
+        'unique_words_count': len(all_words)
     }
 
-    # Write corpus after all files are processed
     with open(corpus_location, 'w', encoding='utf-8') as f:
         json.dump(corpus, f, indent=2, ensure_ascii=False)
-
-    print(f"Total hyphenated candidates: {_hyphenated_count}")
 
     return corpus
 
@@ -350,9 +237,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Extract text from PDF files listed in registry.json')
     parser.add_argument('--corpus-location', default='raw_corpus.json', help='Output corpus JSON file')
     parser.add_argument('--registry', default='./registry.json', help='Path to registry.json file')
+    parser.add_argument('--rejected-pages', default='rejected_pages.json', help='Path to rejected_pages.json file')
     args = parser.parse_args()
 
-    corpus = extract(registry_path=args.registry, corpus_location=args.corpus_location)
-    
-    print("\n=== Illegal characters report ===")
-    get_illegal_chars_report()
+    corpus = extract(registry_path=args.registry, corpus_location=args.corpus_location, rejected_pages_path=args.rejected_pages)
