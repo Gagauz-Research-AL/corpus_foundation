@@ -1,4 +1,2 @@
-^Sankt-Peterburg$
 ^master-klas$
 ^[IVCMDX]+\-[cdtn]([uaüäiı]|an|än)$
-^Valea-Perji\w*$
