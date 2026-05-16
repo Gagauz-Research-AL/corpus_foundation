@@ -5,12 +5,12 @@ import json
 _HYPHEN_CANDIDATE_RE = re.compile(r'[A-ZÄÊÇIİÖŞŢÜȘȚa-zäçêıöşţü]+\s*(-\s*[A-ZÄÊÇIİÖŞŢÜȘȚa-zäçêıöşţü]+)+')
 _PROPER_TERM_RE = re.compile(r'[A-ZÄÊÇIİÖŞŢÜȘȚ]+[a-zäçêıöşţü]*\s*(\-\s*[A-ZÄÊÇIİÖŞŢÜȘȚ]+[a-zäçêıöşţü]+)+')
 _PEOPLE_ORG_NAMES_RE = re.compile(r'[A-ZÄÊÇIİÖŞŢÜȘȚ]+(\s*-\s*[A-ZÄÊÇIİÖŞŢÜȘȚ]+)+')
+_SPECIAL_TAG_SKIP=re.compile(r'<[^>]+>')
 
-def _dehyphenise_word_v2(candidate, unique, unique_lower):
+def _dehyphenise_word_v2(candidate, unique, unique_lower, prefix="known-"):
     elem_arr = candidate.split("-")
     #print(f"processing: {elem_arr} | {candidate.replace('-', '') in unique}")
     accum = []
-    is_at_least_one_unknown = False
 
     start_index = 0
     while start_index < len(elem_arr):
@@ -53,23 +53,19 @@ def _dehyphenise_word_v2(candidate, unique, unique_lower):
             start_index += 1
             is_at_least_one_unknown = True
 
-    format_known_word = lambda elem: f"<known-{elem['case_type']}>" + elem["word"] + f"</known-{elem['case_type']}>"
+    format_known_word = lambda elem: f"<{prefix}{elem['case_type']}>" + elem["word"] + f"</{prefix}{elem['case_type']}>"
     str_accum = ""
 
     #print(f"Knowledge: {is_at_least_one_unknown} | {candidate}")
-    #if is_at_least_one_unknown:
     for elem in accum:
         if elem["is_success"]:
             str_accum += format_known_word(elem)
         else:
             str_accum += f"<unknown>" + elem["word"] + f"</unknown>"
-    str_accum = f"<hyphenated>{str_accum}</hyphenated>"
-    #else:
-     #   str_accum = "".join([elem["word"] for elem in accum])
+    
+    return f"<hyphenated>{str_accum}</hyphenated>"
 
-    return f"{str_accum}"
-
-def dehyphenise_v2(text, unique_words, unique_words_lower):
+def dehyphenise_v2(text, unique_words, unique_words_lower, prefix):
     result_obj = {
         "text": "",
         "hyphenised": [],
@@ -79,24 +75,32 @@ def dehyphenise_v2(text, unique_words, unique_words_lower):
     remaining_text = text
 
     while True:
+        # Find the first occurrence of a tag or a candidate
         match = re.search(_HYPHEN_CANDIDATE_RE, remaining_text)
+        tag_match = re.search(r'<[^>]+>', remaining_text)
 
         if not match:
             accumulator += remaining_text
             break
-        elif (re.search(_PROPER_TERM_RE, remaining_text[match.span()[0]:match.span()[1]]) or 
-              re.search(_PEOPLE_ORG_NAMES_RE, remaining_text[match.span()[0]:match.span()[1]])):
-            accumulator += remaining_text[:match.span()[0]] + match.group()
-            remaining_text = remaining_text[match.span()[1]:]
+            
+        if tag_match and tag_match.start() < match.start():
+            # We found a tag before the candidate, skip this tag
+            accumulator += remaining_text[:tag_match.end()]
+            remaining_text = remaining_text[tag_match.end():]
+            continue
+
+        if (re.search(_PROPER_TERM_RE, remaining_text[match.start():match.end()]) or
+              re.search(_PEOPLE_ORG_NAMES_RE, remaining_text[match.start():match.end()])):
+            accumulator += remaining_text[:match.start()] + match.group()
+            remaining_text = remaining_text[match.end():]
             result_obj["propper_terms"].append(match.group())
         else:
-            processed = _dehyphenise_word_v2(match.group(), unique_words, unique_words_lower)
-            accumulator += remaining_text[:match.span()[0]] + processed
-            remaining_text = remaining_text[match.span()[1]:]
+            processed = _dehyphenise_word_v2(match.group(), unique_words, unique_words_lower, prefix)
+            accumulator += remaining_text[:match.start()] + processed
+            remaining_text = remaining_text[match.end():]
             result_obj["hyphenised"].append(processed)
 
     result_obj["text"] = accumulator
-
     return result_obj
 
 # print(_dehyphenise_word_v2(["w","or", "d", "1", "wo", "rd4", "word2", "word3"],
@@ -105,6 +109,7 @@ def dehyphenise_v2(text, unique_words, unique_words_lower):
 
 
 #print(dehyphenise_v2("hello there word-a-wor-db w-or-d-a-wo-rdd-wordb-wordc asda wo-rda Michael-Jackson",
-#print(dehyphenise_v2("hello there word-a-wor-db Michael-Jackson",
+#print(dehyphenise_v2("hello there word-a-wor-db Michael-Jackson <hyphen-ated><h-1>word</h-1></hyphen-ated>",
 #                           set(["Word", "worda", "Wordb"]),
-#                           set(["word", "worda", "wordb"])))
+#                           set(["word", "worda", "wordb"]),
+#                            "known-auto-"))

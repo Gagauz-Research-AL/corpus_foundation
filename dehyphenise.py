@@ -44,7 +44,34 @@ def hyphenated_candidates_count(corpus_data: dict) -> int:
     return count
 
 
-def process_and_collect(corpus_data: dict, unique_words: Set[str], unique_words_lower: Set[str]) -> tuple:
+def load_known_word_bank(path: str = 'known_word_bank.txt') -> tuple:
+    known_words = set()
+    known_words_lower = set()
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            for line in f:
+                word = line.strip()
+                if word:
+                    known_words.add(word)
+                    known_words_lower.add(word.lower())
+    except FileNotFoundError:
+        print(f"Warning: {path} no known word bank file found")
+        return None, None
+    return known_words, known_words_lower
+
+def revert_unknowns(text):
+    def replace_func(match):
+        block = match.group(1)
+        if '<unknown>' in block:
+            parts = re.findall(r'>([^<]+)<', block)
+            return "-".join(parts) if parts else match.group(0)
+        return match.group(0)
+    
+    return re.sub(r'<hyphenated>(.*?)</hyphenated>', replace_func, text)
+
+def process_and_collect(corpus_data: dict,
+                        unique_words: Set[str], unique_words_lower: Set[str],
+                        known_words: Set[str], known_words_lower: Set[str]) -> tuple:
     stats = {
         'exact_count': 0,
         'lowercase_count': 0,
@@ -62,39 +89,50 @@ def process_and_collect(corpus_data: dict, unique_words: Set[str], unique_words_
             if not text: continue
 
             text = normalize_hyphenation(text)
-            result = dehyphenise_v2(text, unique_words, unique_words_lower)
 
-            page['text'] = result['text']
-            
-            # Clean text: collapse <hyphenated>...</hyphenated> for successes into plain word
-            page['text'] = re.sub(r'<hyphenated>(?!.*<unknown>).*?</hyphenated>',
-                                   lambda m: re.sub(r'<[^>]*>', '', m.group()),
-                                   page['text'], flags=re.DOTALL)
-            
+            # Pass 1: Gold Truth Layer
+            if known_words:
+                result_gold = dehyphenise_v2(text, known_words, known_words_lower, prefix="known-word-bank_")
+                text = result_gold['text']
+                text = revert_unknowns(text)
+
+            # Pass 2: Auto-Match Layer
+            result = dehyphenise_v2(text, unique_words, unique_words_lower, prefix="known-auto-match_")
+            final_text = result['text']
+
+            page['text'] = final_text
+
             auto_dehyphenised = []
-            for s in result['hyphenised']:
-                # Extract plain word by removing all XML tags
-                plain_word = re.sub(r'<[^>]*>', '', s)
+            # Process all hyphenated blocks to collect statistics and auto-dehyphenised words
+            for match in re.finditer(r'<hyphenated>(.*?)</hyphenated>', final_text):
+                block = match.group(1)
                 
-                if '<unknown>' not in s:
-                    # Determine case from tags
-                    case_type = 'lower_case'
-                    if '<known-exact_case>' in s:
-                        case_type = 'exact_case'
+                if '<unknown>' in block:
+                    # Failure Case
+                    orig_candidate = block # Using the tagged block as identifier
+                    stats['failure_count'] += 1
+                    stats['failure_candidates'][orig_candidate] += 1
+                    if orig_candidate not in stats['failure_mapping']:
+                        stats['failure_mapping'][orig_candidate] = []
+                    stats['failure_mapping'][orig_candidate].append((file_name, page['page_nr']))
+                else:
+                    # Success Case: treat the whole hyphenated block as one word
+                    plain_word = re.sub(r'<[^>]*>', '', block)
                     
-                    if case_type == 'exact_case':
+                    # Determine overall case: exact if all are exact, otherwise lower
+                    if '<_lower_case>' in block or '<lower_case>' in block:
+                        case = 'lower_case'
+                    else:
+                        case = 'exact_case'
+                    
+                    if case == 'exact_case':
                         stats['exact_count'] += 1
                         stats['exact_words'][plain_word] += 1
                     else:
                         stats['lowercase_count'] += 1
                         stats['lowercase_words'][plain_word] += 1
-                    auto_dehyphenised.append({'word': plain_word, 'case_type': case_type})
-                else:
-                    stats['failure_count'] += 1
-                    stats['failure_candidates'][s] += 1
-                    if s not in stats['failure_mapping']:
-                        stats['failure_mapping'][s] = []
-                    stats['failure_mapping'][s].append((file_name, page['page_nr']))
+                    
+                    auto_dehyphenised.append({'word': plain_word, 'case_type': case})
             
             page['dehyphenised_auto'] = auto_dehyphenised
             print(f"Processed {file_name} page {page['page_nr']}")
@@ -183,8 +221,12 @@ def main():
     unique_words_lower = {w.lower() for w in unique_words}
     print(f"Vocabulary size: {len(unique_words)} words")
 
+    print("\nStep 1b: Loading known word bank...")
+    known_words, known_words_lower_bank = load_known_word_bank()
+    print(f"Word bank size: {len(known_words)} words") if known_words else None
+
     print("\nStep 2: Processing text and collecting statistics...")
-    corpus_data, stats = process_and_collect(corpus_data, unique_words, unique_words_lower)
+    corpus_data, stats = process_and_collect(corpus_data, unique_words, unique_words_lower, known_words, known_words_lower_bank)
 
     print("\nStep 3: Reporting and exporting results...")
     print_summary(stats)
