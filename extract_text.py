@@ -73,8 +73,7 @@ def _filter_word(word):
             if _illegal_chars.get(c) is None:
                 _illegal_chars[c] = set()
             _illegal_chars[c].add(word)
-
-        # print(f"Illegal character found: '{word}'")
+    # print(f"Illegal character found: '{word}'")
     return Filter_word_result_enum.NO
 
 
@@ -241,3 +240,5 @@ if __name__ == '__main__':
     args = parser.parse_args()
 
     corpus = extract(registry_path=args.registry, corpus_location=args.corpus_location, rejected_pages_path=args.rejected_pages)
+    print("\n=== Illegal characters report ===")
+    get_illegal_chars_report()
