@@ -81,10 +81,10 @@ def load_all_configs():
     """Load all configuration files and set as module-level globals."""
     global _allowed_chars, _allowed_patterns, _not_allowed_patterns, _transformations
     
-    _allowed_chars = load_chars_whitelist('allowed_chars.txt')
-    _allowed_patterns = load_patterns_file('allowed_patterns.txt')
-    _not_allowed_patterns = load_patterns_file('not_allowed_patterns.txt')
-    _transformations = _read_file_lines('transformations.txt')
+    _allowed_chars = load_chars_whitelist('extract_text_files/allowed_chars.txt')
+    _allowed_patterns = load_patterns_file('extract_text_files/allowed_patterns.txt')
+    _not_allowed_patterns = load_patterns_file('extract_text_files/not_allowed_patterns.txt')
+    _transformations = _read_file_lines('extract_text_files/transformations.txt')
 
 
 def process_text(text):

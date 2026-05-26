@@ -34,14 +34,14 @@ def load_chars_whitelist(file_path) -> set:
 
 def load_all_configs() -> dict:
     return {
-        'allowed_patterns': load_patterns_file('allowed_patterns.txt'),
-        'not_allowed_patterns': load_patterns_file('not_allowed_patterns.txt'),
-        'transformations': _read_file_lines('transformations.txt'),
-        'allowed_chars': load_chars_whitelist('allowed_chars.txt')
+        'allowed_patterns': load_patterns_file('extract_text_files/allowed_patterns.txt'),
+        'not_allowed_patterns': load_patterns_file('extract_text_files/not_allowed_patterns.txt'),
+        'transformations': _read_file_lines('extract_text_files/transformations.txt'),
+        'allowed_chars': load_chars_whitelist('extract_text_files/allowed_chars.txt')
     }
 
 
-def load_optional_patterns_file(file_path='known_hyphenated_word_patterns.txt') -> list:
+def load_optional_patterns_file(file_path='dehyphenise_files/known_hyphenated_word_patterns.txt') -> list:
     try:
         return load_patterns_file(file_path)
     except FileNotFoundError:

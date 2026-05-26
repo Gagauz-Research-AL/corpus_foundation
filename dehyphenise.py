@@ -44,7 +44,7 @@ def hyphenated_candidates_count(corpus_data: dict) -> int:
     return count
 
 
-def load_known_word_bank(path: str = 'known_word_bank.txt') -> tuple:
+def load_known_word_bank(path: str = 'dehyphenise_files/known_word_bank.txt') -> tuple:
     known_words = set()
     known_words_lower = set()
     try:
