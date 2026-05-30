@@ -6,6 +6,8 @@ import subprocess
 import math
 import kenlm
 import sentencepiece as spm
+import morfessor
+from collections import defaultdict, Counter
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=\.|!|\?)\s*(?=[A-ZÄÜÖÇŢŞ][^.!?]{4})")
 _TAG_RE = re.compile(r'<[^>]+>')
@@ -35,8 +37,16 @@ def _tokenize(text, sp_model):
     return " ".join(sp_model.encode_as_pieces(text))
 
 
+def _tokenize_morph(text, morfessor_model):
+    result = []
+    for word in text.strip().split():
+        segs, _ = morfessor_model.viterbi_segment(word)
+        result.extend(segs + ["<w>"])
+    return " ".join(result)
+
+
 class SentenceRanker:
-    def __init__(self, corpus_path, limit_first_file=True, perplexity_threshold=2, retrain_every=20, models_dir="tagger_files"):
+    def __init__(self, corpus_path, limit_first_file=True, perplexity_threshold=2, retrain_every=20, models_dir="tagger_files", tokenizer="morph"):
         with open(corpus_path, 'r', encoding='utf-8') as f:
             self._corpus = json.load(f)
 
@@ -46,8 +56,8 @@ class SentenceRanker:
         if not files:
             return
 
-        # if limit_first_file:
-        #     files = [files[0]]
+        if limit_first_file:
+            files = [files[0]]
 
         for file_entry in files:
             filename = file_entry.get("file_name", "unknown")
@@ -75,10 +85,17 @@ class SentenceRanker:
         self._tagged_texts = []
         self._sp = None
         self._klm = None
+        self._klm_morph = None
+        self._morfessor = None
+        self._morph_freq = Counter()
+        self._root_freq = Counter()
+        self._paradigm_size = defaultdict(set)
+        self._known_roots = set()
+        self._known_morphs = set()
         self._use_perplexity = False
-        self._last_retrain = 0
         self._vocab_size = 10
         self._models_dir = models_dir
+        self._tokenizer = tokenizer
 
     def add_tagged(self, text):
         self._tagged_texts.append(_strip_tags(text))
@@ -100,12 +117,86 @@ class SentenceRanker:
             self._train_models()
 
     def _train_models(self):
-        self._last_retrain += 1
         os.makedirs(self._models_dir, exist_ok=True)
         train_file = self._write_train_file()
-        self._sp = self._train_sp(train_file)
-        self._klm = self._train_klm()
-        self._use_perplexity = True
+
+        if self._tokenizer == "spm":
+            self._sp = self._train_sp(train_file)
+            self._klm = self._train_klm()
+            self._use_perplexity = True
+        elif self._tokenizer == "morph":
+            self._morfessor = self._train_morfessor(train_file)
+            self._update_morph_stats()
+            self._klm_morph = self._train_klm_morph()
+            self._use_perplexity = True
+
+    def _train_morfessor(self, train_file):
+        words = []
+        with open(train_file, "r", encoding="utf-8") as f:
+            for line in f:
+                words.extend(line.strip().split())
+
+        train_data = [(1, w) for w in words]
+        model = morfessor.BaselineModel()
+        model.load_data(train_data)
+        model.train_batch()
+        return model
+
+    def _update_morph_stats(self):
+        self._morph_freq = Counter()
+        self._root_freq = Counter()
+        self._paradigm_size = defaultdict(set)
+
+        for text in self._tagged_texts:
+            for word in text.split():
+                segs, _ = self._morfessor.viterbi_segment(word)
+                if not segs:
+                    continue
+                root = segs[0]
+                self._root_freq[root] += 1
+                for s in segs:
+                    self._morph_freq[s] += 1
+                self._paradigm_size[root].add(tuple(segs))
+
+        self._known_roots = set(self._root_freq.keys())
+        self._known_morphs = set(self._morph_freq.keys())
+        self._dump_morph_stats()
+
+    def _dump_morph_stats(self):
+        path = os.path.join(self._models_dir, "morph_stats.json")
+        data = {
+            "root_freq": dict(self._root_freq.most_common()),
+            "morph_freq": dict(self._morph_freq.most_common()),
+            "paradigm_size": {
+                root: sorted([" + ".join(s) for s in segs])
+                for root, segs in self._paradigm_size.items()
+            },
+            "known_roots": sorted(self._known_roots),
+            "known_morphs": sorted(self._known_morphs),
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+    def _write_tokenized_file_morph(self):
+        path = os.path.join(self._models_dir, "tokenized_morph.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            for text in self._tagged_texts:
+                f.write(_tokenize_morph(text, self._morfessor) + "\n")
+        return path
+
+    def _train_klm_morph(self):
+        tokenized_file = self._write_tokenized_file_morph()
+        arpa_path = os.path.join(self._models_dir, "klm_morph.arpa")
+        bin_path = os.path.join(self._models_dir, "klm_morph.bin")
+
+        lmplz_bin = os.path.join(_KENLM_BIN, "lmplz")
+        build_bin = os.path.join(_KENLM_BIN, "build_binary")
+
+        subprocess.run(f"{lmplz_bin} -o 3 < {tokenized_file} > {arpa_path} --discount_fallback",
+                       shell=True, check=True)
+        subprocess.run([build_bin, arpa_path, bin_path], check=True)
+
+        return kenlm.Model(bin_path)
 
     def _write_train_file(self):
         path = os.path.join(self._models_dir, "train.txt")
@@ -161,6 +252,62 @@ class SentenceRanker:
                 f.write(_tokenize(text, self._sp) + "\n")
         return path
 
+    def _score_word_morph(self, word):
+        segs, _ = self._morfessor.viterbi_segment(word)
+        if not segs:
+            return 0, set(), None, False, []
+
+        root = segs[0]
+        score = 0
+        new_morphs = set()
+        is_new_root = root not in self._known_roots
+
+        if is_new_root:
+            score += 15
+        else:
+            score -= min(math.log(len(self._paradigm_size.get(root, [])) + 1), 5)
+
+        for s in segs[1:]:
+            if s not in self._known_morphs:
+                score += 5
+                new_morphs.add(s)
+
+        score -= len(segs) * 0.3
+
+        return score, new_morphs, root, is_new_root, segs
+
+    def _score_sentence_morph(self, clean_text):
+        total_score = 0.0
+        all_new_morphs = set()
+        new_roots = set()
+        tokenized_parts = []
+
+        for word in clean_text.split():
+            word = word.strip(''.join(_PUNCTUATION))
+            if not word or word.isdigit():
+                continue
+            word_score, new_morphs, root, is_new_root, segs = self._score_word_morph(word)
+            total_score += word_score
+            all_new_morphs.update(new_morphs)
+            if is_new_root:
+                new_roots.add(root)
+            tokenized_parts.extend(segs + ["<w>"])
+
+        return total_score, new_roots, all_new_morphs, " ".join(tokenized_parts)
+
+    def _compute_morph_scores(self, candidates):
+        for c in candidates:
+            text = _strip_tags(self._sentences[c["idx"]]["text"])
+            score, new_roots, new_morphs, tokenized = self._score_sentence_morph(text)
+            morph_perp = self._klm_morph.perplexity(tokenized)
+            c["morph_novelty"] = score
+            c["morph_new_roots"] = len(new_roots)
+            c["morph_new_morphs"] = len(new_morphs)
+            c["morph_new_roots_list"] = sorted(new_roots)
+            c["morph_new_morphs_list"] = sorted(new_morphs)
+            c["morph_perp"] = round(morph_perp, 2)
+            c["morph_score"] = 0.7 * math.log(max(morph_perp, 1.0)) + 0.3 * score
+
     def _perplexity(self, text):
         return self._klm.perplexity(_tokenize(text, self._sp))
 
@@ -168,11 +315,17 @@ class SentenceRanker:
         candidates = self._collect_candidates(known_words_set)
         if not candidates:
             return None
-        if self._use_perplexity and self._klm:
+
+        if self._tokenizer == "morph" and self._morfessor:
+            self._compute_morph_scores(candidates)
+            for c in candidates:
+                c["score"] = c["morph_score"]
+        elif self._use_perplexity and self._klm:
             self._score_absolute(candidates)
         else:
             for c in candidates:
                 c["score"] = c["novelty"]
+
         best = max(candidates, key=lambda c: c["score"])
         self._processed[best["idx"]] = True
         return self._build_result(best, known_words_set)
@@ -193,7 +346,7 @@ class SentenceRanker:
 
     def _score_absolute(self, candidates):
         for c in candidates:
-            c["score"] = 0.5 * math.log(max(c["perp"], 1.0)) + 0.5 * c["novelty"]
+            c["score"] = 0.7 * math.log(max(c["perp"], 1.0)) + 0.3 * c["novelty"]
 
     def _build_result(self, candidate, known_words_set):
         item = self._sentences[candidate["idx"]]
@@ -215,6 +368,15 @@ class SentenceRanker:
         result["overlap"] = overlap
         result["page_process_percentage"] = round(page_process_percentage, 1)
         result["total_sentences"] = len(self._sentences)
+
+        if self._tokenizer == "morph":
+            result["morph_new_roots"] = candidate.get("morph_new_roots")
+            result["morph_new_morphs"] = candidate.get("morph_new_morphs")
+            result["morph_new_roots_list"] = candidate.get("morph_new_roots_list", [])
+            result["morph_new_morphs_list"] = candidate.get("morph_new_morphs_list", [])
+            result["morph_perp"] = candidate.get("morph_perp")
+            result["morph_rank_score"] = round(candidate.get("morph_score", 0), 2)
+
         if self._use_perplexity and self._klm:
             result["perplexity"] = round(candidate["perp"], 2)
         else:

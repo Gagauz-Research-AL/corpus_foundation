@@ -1,5 +1,10 @@
 lm_validator/vcpkg/*
 lm_validator/kenlm/*
+tagger_files/__py_cache__
+tagger_files/*.arpa
+tagger_files/*.bin
+tagger_files/*.json
+tagger_files/*.txt
 # BEGIN corpus/PDF/env purge
 *.pdf
 .env

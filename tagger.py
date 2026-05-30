@@ -86,8 +86,20 @@ def main():
             total_words = item['novelty'] + item['overlap']
             nov_pct = item['novelty'] / total_words * 100 if total_words > 0 else 0
             print(f"novelty: {item['novelty']} new · {item['overlap']} known words ({nov_pct:.0f}% novel)")
+            
+            if item.get("morph_new_roots") is not None:
+                roots = item['morph_new_roots_list']
+                morphs = item['morph_new_morphs_list']
+                print(f"morph: {item['morph_new_roots']} new roots · {item['morph_new_morphs']} new morphs")
+                if roots:
+                    print(f"  roots: {', '.join(roots)}")
+                if morphs:
+                    print(f"  morphs: {', '.join(morphs)}")
+
             if item.get("perplexity") is not None:
                 print(f"perplexity: {item['perplexity']} | rank: {item['rank_score']:.1f}%")
+            elif item.get("morph_perp") is not None:
+                print(f"morph perplexity: {item['morph_perp']} | morph rank: {item['morph_rank_score']:.1f}")
             else:
                 print(f"rank: {item['rank_score']} words")
             print("─" * 42)
@@ -124,6 +136,7 @@ def main():
                     "index": item["index"],
                     "before": item["text"],
                     "tagged": tagged_text,
+                    "rejected": tagged_text is None,
                     "author": "user",
                 })
                 total_processed += 1
