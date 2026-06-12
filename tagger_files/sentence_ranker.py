@@ -9,11 +9,11 @@ import sentencepiece as spm
 import morfessor
 from collections import defaultdict, Counter
 
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=\.|!|\?)\s*(?=[A-ZÄÜÖÇŢŞ][^.!?]{4})")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<!(?<![A-ZÄÜÖÇŢŞ])[A-ZÄÜÖÇŢŞ]\.)(?<=\.|!|\?)\s*(?=[A-ZÄÜÖÇŢŞ][^.!?]{4})")
 _TAG_RE = re.compile(r'<[^>]+>')
 _PUNCTUATION = set(string.punctuation)
 
-_SP_MODEL_PATH = "gagauz_slm_root.model"
+_SP_MODEL_PATH = "../gagauz_slm_root.model"
 _KENLM_BIN = "lm_validator/kenlm/build/bin"
 
 def _strip_tags(text):

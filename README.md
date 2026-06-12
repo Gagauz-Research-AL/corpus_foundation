@@ -39,6 +39,11 @@ This is a **4-stage pipeline**:
 | `statistical_tools.py` | Token probability analysis tool |
 | `count_word_occurrences.py` | Word frequency counter across corpus |
 | `occurences.txt` | Output of `count_word_occurrences.py` — word frequency table |
+| `labelstudio_export.py` | Stage 5: exports corpus to Label Studio import JSON format |
+| `ranker_server.py` | Stage 5: Flask ML backend server for Label Studio (port 9090) |
+| `label_studio_golden_corpus_config.txt` | Stage 5: Label Studio labeling interface config (paste into project settings) |
+| `manual_tagged_corpus.json` | Stage 5: persisted human-curated sentences (shared by CLI tagger + server) |
+| `Dockerfile.ranker` | Stage 5: Docker build for the ML backend server |
 
 ---
 
@@ -245,6 +250,178 @@ python3 deromanise.py [--input dehyphenised_corpus.json] [--output deromanised_c
 
 ---
 
+## Stage 5 — Human-in-the-Loop Curation (Label Studio)
+
+Two parallel paths for manual sentence-level curation of the derived corpus:
+
+### Terminal CLI Tagger (`tagger.py`)
+
+Interactive terminal tool that presents sentences ranked by novelty/perplexity using the `SentenceRanker` engine:
+
+```bash
+python3 tagger.py
+```
+- Loads `deromanised_corpus.json` and `manual_tagged_corpus.json`
+- Displays each sentence with colorized XML tags (ANSI)
+- **A**ccept / **E**dit / **R**eject / **Q**uit workflow
+- Accepted text is fed back to `SentenceRanker.add_tagged()` for incremental model retraining (morfessor + KenLM)
+- Saves to `manual_tagged_corpus.json`
+
+### Label Studio GUI Pipeline
+
+For visual split-view curation with a web interface.
+
+#### `labelstudio_export.py`
+
+Converts the derived corpus into Label Studio's import JSON format:
+
+```bash
+python3 labelstudio_export.py [--input deromanised_corpus.json] [--output labelstudio_import.json]
+```
+
+- Reads corpus JSON, splits text into sentences (same regex as `SentenceRanker`)
+- Converts custom XML tags (`<romanism>`, `<hyphenated>`, `<candidate>`, etc.) to inline HTML `<span style="...">` for color rendering
+- Each task includes `file_line` and `page_line` metadata for the UI
+- Output: `labelstudio_import.json` — array of Label Studio tasks
+
+**Tag color mapping:**
+
+| Tag | Color |
+|-----|-------|
+| `<romanism>` | Red, bold |
+| `<hyphenated>` / `<candidate>` | Yellow background |
+| `<unknown>` | Purple, bold |
+| `<left>` / `<right>` | Blue, bold |
+| `<known-auto-match_*>` | Cyan |
+| `<known-word-bank_*>` | Green |
+
+#### `label_studio_golden_corpus_config.txt`
+
+Label Studio labeling configuration. Paste this into **Settings → Labeling Interface**:
+
+```xml
+<View>
+  <View style="display: flex;">
+    <View style="flex: 50%; padding: 10px; border-right: 1px solid #ccc;">
+      <HyperText name="original" value="$original"/>
+    </View>
+    <View style="flex: 50%; padding: 10px;">
+      <TextArea name="curated" toName="original"
+                value="$raw_text"
+                placeholder="Cleaned text..."
+                rows="15" />
+    </View>
+  </View>
+  <View style="padding: 6px 10px; background: #f8f9fa; border-radius: 4px; margin-top: 8px;">
+    <Text name="file_line" value="$file_line"/>
+    <Text name="page_line" value="$page_line"/>
+  </View>
+  <Choices name="status" toName="original" choice="single">
+    <Choice value="Accepted"/>
+    <Choice value="Rejected"/>
+  </Choices>
+</View>
+```
+
+- **Left pane:** Original text with colored inline spans
+- **Right pane:** Editable text area pre-filled with raw XML-tagged text
+- **Choices:** Accept or Reject each sentence
+- **Metadata bar:** File name, page number, sentence progress
+
+#### Label Studio Workflow
+
+```bash
+# 1. Generate import file
+python3 labelstudio_export.py
+
+# 2. In Label Studio web UI (http://localhost:8080):
+#    - Create project → paste config from label_studio_golden_corpus_config.txt
+#    - Import → labelstudio_import.json
+#    - Label sentences (left: colored original, right: edit cleaned text)
+#    - Export annotations as JSON
+```
+
+### ML Backend Server (`ranker_server.py`)
+
+Flask server implementing the Label Studio Machine Learning backend. Provides real-time scoring for task sorting and incremental model retraining:
+
+```bash
+python3 ranker_server.py
+# Listening on http://0.0.0.0:9090
+```
+
+**Endpoints:**
+
+| Endpoint | Method | Purpose |
+|----------|--------|---------|
+| `/health` | GET | Label Studio connectivity check |
+| `/predict` | POST | Scores tasks by word novelty vs known word set (lower score = more novel = shown first) |
+| `/update` | POST | Receives completed annotations, persists to `manual_tagged_corpus.json`, calls `SentenceRanker.add_tagged()` which triggers morfessor/KenLM retraining every N annotations |
+| `/rebuild` | POST | Forces model retrain and pushes updated predictions to all remaining tasks via Label Studio API |
+
+**Incremental learning:** Same `retrain_every` threshold (20 annotations) as the CLI tagger. After retraining, the server pushes updated prediction scores to Label Studio for all unannotated tasks, re-sorting them by current novelty.
+
+**Configuration via environment variables:**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CORPUS_PATH` | `deromanised_corpus.json` | Input corpus file |
+| `MANUAL_TAGGED_PATH` | `manual_tagged_corpus.json` | Persistent annotation state |
+| `LABEL_STUDIO_URL` | `http://localhost:8080` | Label Studio instance URL |
+| `RANKER_PORT` | `9090` | Server listen port |
+
+**Setup in Label Studio:**
+- Settings → Machine Learning → Add Model → `http://localhost:9090`
+- Captures project ID automatically from `/predict` / `/update` requests
+
+### Docker Container (`Dockerfile.ranker`)
+
+Self-contained container for the ML backend server:
+
+```bash
+# Build
+docker build -f Dockerfile.ranker -t gagauz-ranker .
+
+# Run with persisted state
+docker run -d \
+  --name ranker \
+  -v ./ranker_data:/workspace/data \
+  -p 9090:9090 \
+  gagauz-ranker
+
+# Or with custom Label Studio URL
+docker run -d \
+  --name ranker \
+  -v ./ranker_data:/workspace/data \
+  -p 9090:9090 \
+  -e LABEL_STUDIO_URL=http://host.docker.internal:8080 \
+  gagauz-ranker
+```
+
+Container contents:
+- Python 3.11-slim base with kenlm, sentencepiece, morfessor, Flask
+- `ranker_server.py`, `deromanised_corpus.json`, `tagger_files/` (sentence_ranker.py + models), `lm_validator/`
+- Mount `/workspace/data` as a volume to persist `manual_tagged_corpus.json`
+- Communicates with Label Studio via `LABEL_STUDIO_URL`
+
+### Shared State
+
+Both the CLI tagger and the Label Studio server read/write `manual_tagged_corpus.json` with the same schema, and both import `SentenceRanker` from `tagger_files/sentence_ranker.py`. They are interchangeable:
+
+```json
+[
+  {
+    "index": 0,
+    "before": "<romanism>vakținasını</romanism> vermäk ...",
+    "tagged": "vakținasını vermäk ...",
+    "rejected": false,
+    "author": "user"
+  }
+]
+```
+
+---
+
 ## Statistical Analysis Tools
 
 ### `statistical_tools.py`
@@ -384,8 +561,11 @@ Core hyphenation detection and resolution logic (imported by `dehyphenise.py`):
 
 ## Infrastructure
 
-### Dockerfile
-Minimal Python 3.11 container with `PyMuPDF` and `sentencepiece` for running the pipeline in isolated environments.
+### `Dockerfile`
+Minimal Python 3.11 container with `PyMuPDF` and `sentencepiece` for running the pipeline (Stages 1-4) in isolated environments.
+
+### `Dockerfile.ranker`
+Python 3.11-slim container with Flask, kenlm, sentencepiece, and morfessor for the Label Studio ML backend server (Stage 5). See the Stage 5 section for build and run instructions.
 
 ---
 
