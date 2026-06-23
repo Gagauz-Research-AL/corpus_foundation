@@ -13,7 +13,6 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<!(?<![A-ZÄÜÖÇŢŞ])[A-ZÄÜÖÇŢŞ]\.)
 _TAG_RE = re.compile(r'<[^>]+>')
 _PUNCTUATION = set(string.punctuation)
 
-_SP_MODEL_PATH = "../gagauz_slm_root.model"
 _KENLM_BIN = "lm_validator/kenlm/build/bin"
 
 def _strip_tags(text):
@@ -46,38 +45,37 @@ def _tokenize_morph(text, morfessor_model):
 
 
 class SentenceRanker:
-    def __init__(self, corpus_path, limit_first_file=True, perplexity_threshold=2, retrain_every=20, models_dir="tagger_files", tokenizer="morph"):
-        with open(corpus_path, 'r', encoding='utf-8') as f:
-            self._corpus = json.load(f)
-
+    def __init__(self, corpus_path=None, limit_first_file=True, perplexity_threshold=2, retrain_every=20, models_dir="tagger_files", tokenizer="morph"):
+        self._corpus = {"files": []}
         self._sentences = []
 
-        files = self._corpus.get("files", [])
-        if not files:
-            return
+        if corpus_path:
+            with open(corpus_path, 'r', encoding='utf-8') as f:
+                self._corpus = json.load(f)
+            files = self._corpus.get("files", [])
 
-        if limit_first_file:
-            files = [files[0]]
+            if limit_first_file and files:
+                files = [files[0]]
 
-        for file_entry in files:
-            filename = file_entry.get("file_name", "unknown")
-            pages = file_entry.get("pages", [])
+            for file_entry in files:
+                filename = file_entry.get("file_name", "unknown")
+                pages = file_entry.get("pages", [])
 
-            for page in pages:
-                page_nr = page.get("page_nr", 0) + 1
-                text = page.get("text", "")
-                parts = _split_sentences(text)
-                total = len(parts)
+                for page in pages:
+                    page_nr = page.get("page_nr", 0) + 1
+                    text = page.get("text", "")
+                    parts = _split_sentences(text)
+                    total = len(parts)
 
-                for i, sent in enumerate(parts):
-                    self._sentences.append({
-                        "index": len(self._sentences),
-                        "file": filename,
-                        "page_number": page_nr,
-                        "sentence_index": i + 1,
-                        "page_total": total,
-                        "text": sent,
-                    })
+                    for i, sent in enumerate(parts):
+                        self._sentences.append({
+                            "index": len(self._sentences),
+                            "file": filename,
+                            "page_number": page_nr,
+                            "sentence_index": i + 1,
+                            "page_total": total,
+                            "text": sent,
+                        })
 
         self._processed = [False] * len(self._sentences)
         self._perplexity_threshold = perplexity_threshold
@@ -129,6 +127,16 @@ class SentenceRanker:
             self._update_morph_stats()
             self._klm_morph = self._train_klm_morph()
             self._use_perplexity = True
+
+    def score_sentence(self, text, known_words_set):
+        clean = _strip_tags(text)
+        words = _extract_words(clean)
+        novelty = len(words - known_words_set)
+        if self._use_perplexity and self._klm_morph:
+            tokenized = _tokenize_morph(clean, self._morfessor)
+            perp = self._klm_morph.perplexity(tokenized)
+            return 0.7 * math.log(max(perp, 1.0)) + 0.3 * novelty
+        return 1.0 / (1.0 + novelty)
 
     def _train_morfessor(self, train_file):
         words = []
@@ -309,7 +317,7 @@ class SentenceRanker:
             c["morph_score"] = 0.7 * math.log(max(morph_perp, 1.0)) + 0.3 * score
 
     def _perplexity(self, text):
-        return self._klm.perplexity(_tokenize(text, self._sp))
+        return self._klm.perplexity(_tokenize(_strip_tags(text), self._sp))
 
     def get_next(self, known_words_set):
         candidates = self._collect_candidates(known_words_set)

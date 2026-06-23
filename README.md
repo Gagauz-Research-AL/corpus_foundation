@@ -597,6 +597,16 @@ Python 3.11-slim container with Flask, kenlm, sentencepiece, and morfessor for t
 
 ---
 
+## Code Style
+
+Conventions used throughout this project:
+
+- **Main workflow functions** (API handlers, dispatch, sync): no `_` prefix — `handle_setup()`, `sync_dispatched()`, `dispatch_batch()`
+- **Internal/helper functions** (file I/O, formatting, scoring): `_` prefix — `_load_config()`, `_compute_score()`, `_tags_to_html()`
+- **Variables**: self-descriptive names. Avoid cryptic abbreviations — use `label_studio_client` over `ls_client`, `project_name` over `pn`
+- **Globals and env vars**: `ALL_CAPS` — `RANKER_PROJECTS_DIR`, `LABEL_STUDIO_API_KEY`
+- **Imports**: stdlib first, then third-party, then local
+
 ## Common Pitfalls
 
 - **Hyphenated candidates are intentional:** Not bugs — they're features stored as XML tags in corpus text

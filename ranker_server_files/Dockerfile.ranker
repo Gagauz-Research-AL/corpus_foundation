@@ -1,0 +1,58 @@
+FROM python:3.11-slim
+
+WORKDIR /workspace
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    git \
+    libboost-system-dev \
+    libboost-thread-dev \
+    libboost-program-options-dev \
+    libboost-test-dev \
+    libeigen3-dev \
+    zlib1g-dev \
+    libbz2-dev \
+    liblzma-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir \
+    flask \
+    requests \
+    sentencepiece==0.2.1 \
+    morfessor \
+    kenlm \
+    label-studio-sdk
+
+RUN git clone https://github.com/kpu/kenlm.git /workspace/kenlm_src && \
+    mkdir -p /workspace/kenlm_src/build && cd /workspace/kenlm_src/build && \
+    cmake .. -DKENLM_MAX_ORDER=6 -DCMAKE_BUILD_TYPE=Release && \
+    make -j"$(nproc)" lmplz build_binary && \
+    mkdir -p /workspace/lm_validator/kenlm/build/bin && \
+    cp /workspace/kenlm_src/build/bin/lmplz /workspace/lm_validator/kenlm/build/bin/lmplz && \
+    cp /workspace/kenlm_src/build/bin/build_binary /workspace/lm_validator/kenlm/build/bin/build_binary && \
+    rm -rf /workspace/kenlm_src
+
+COPY ranker_server.py /workspace/ranker_server.py
+COPY ranker_server_files/ /workspace/ranker_server_files/
+COPY tagger_files/ /workspace/tagger_files/
+COPY dehyphenise_util.py /workspace/dehyphenise_util.py
+
+RUN mkdir -p /workspace/ranker_projects
+
+ENV RANKER_PROJECTS_DIR=/workspace/ranker_projects
+ENV LABEL_STUDIO_URL=http://172.17.0.1:8080
+ENV LABEL_STUDIO_API_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoicmVmcmVzaCIsImV4cCI6ODA4ODU1Mzk5NCwiaWF0IjoxNzgxMzUzOTk0LCJqdGkiOiI1NWQ3N2E1ZDUxMTE0ZTRmYTg2MjE4ZWMyMTczMWRiNiIsInVzZXJfaWQiOiIxIn0.Fo3OWFQS3PycGvzUY56h4IUoFnFAFYZIwzxgB5ENUYQ
+ENV RANKER_PORT=9090
+
+EXPOSE 9090
+
+VOLUME /workspace/ranker_projects
+
+CMD ["python3", "/workspace/ranker_server.py"]
+
+# Usage:
+# docker build -f ranker_server_files/Dockerfile.ranker -t gagauz-ranker .
+# docker run -d --name gagauz-ranker \
+#   -v $(pwd)/ranker_projects:/workspace/ranker_projects \
+#   -p 9090:9090 gagauz-ranker

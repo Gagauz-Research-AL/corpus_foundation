@@ -8,6 +8,9 @@ from collections import Counter
 # Blacklist of punctuation characters to strip from start/end of words only
 PUNCTUATION = string.punctuation + "«»—–…"
 
+# Regex to match words that are entirely numbers (with optional .,- separators)
+NUMBER_WORD_PATTERN = re.compile(r'^\d+(?:[.,-]\d+)*$')
+
 def clean_word(word: str) -> str:
     """Strip leading/trailing punctuation, return empty string if fully stripped."""
     return word.strip(PUNCTUATION)
@@ -35,7 +38,7 @@ def main():
                         processed_words.append(processed)
                 else:
                     cleaned = clean_word(w)
-                    if cleaned:
+                    if cleaned and not NUMBER_WORD_PATTERN.fullmatch(cleaned):
                         processed_words.append(cleaned.lower())
             word_counts.update(processed_words)
             
@@ -43,7 +46,9 @@ def main():
             dehyphenised = page.get('dehyphenised_auto', [])
             for entry in dehyphenised:
                 if 'word' in entry:
-                    word_counts.update([entry['word'].lower()])
+                    w = entry['word'].lower()
+                    if not NUMBER_WORD_PATTERN.fullmatch(w):
+                        word_counts.update([w])
     
     # Sort by count (descending), then alphabetically (ascending)
     sorted_words = sorted(word_counts.items(), key=lambda x: (-x[1], x[0]))
