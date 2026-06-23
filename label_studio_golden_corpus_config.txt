@@ -1,19 +1,28 @@
 <View>
-  <View style="display: flex;">
-    <View style="flex: 50%; padding: 10px; border-right: 1px solid #ccc;">
-      <HyperText name="original" value="$original"/>
-    </View>
-    <View style="flex: 50%; padding: 10px;">
-      <TextArea name="curated" toName="original"
-                value="$raw_text"
-                placeholder="Cleaned text..."
-                rows="15" />
-    </View>
-  </View>
-  <View style="padding: 6px 10px; background: #f8f9fa; border-radius: 4px; margin-top: 8px;">
+  <View style="padding: 6px 10px; background: #f8f9fa; border-radius: 4px; margin-bottom: 8px;">
     <Text name="file_line" value="$file_line"/>
     <Text name="page_line" value="$page_line"/>
   </View>
+
+  <Text name="original" value="$original"/>
+
+  <View style="margin-top: 8px; padding: 4px; border-top: 1px solid #ddd; font-size: 0.9em; opacity: 0.8;">
+    <HyperText name="perplexity_ref" value="$perplexity_html"/>
+  </View>
+
+  <Labels name="label" toName="original">
+    <Label value="Romanism" background="#dc3545"/>
+    <Label value="Hyphenated" background="#e6a800"/>
+    <Label value="Manual edit" background="#4990e2"/>
+    <Label value="Drop string" background="#8b0000"/>
+    <Label value="Foreign Text" background="#ff6347"/>
+  </Labels>
+
+  <TextArea name="curated" toName="original"
+            perRegion="true"
+            placeholder="Edit selected text..."
+            rows="1"/>
+
   <Choices name="status" toName="original" choice="single" required="false">
     <Choice value="Rejected"/>
   </Choices>

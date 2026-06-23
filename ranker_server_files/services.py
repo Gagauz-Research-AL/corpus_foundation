@@ -17,6 +17,9 @@ LABEL_STUDIO_API_KEY = os.environ.get("LABEL_STUDIO_API_KEY", "")
 DEFAULT_BATCH_SIZE = 5
 
 logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logger.addHandler(logging.StreamHandler())
+    logger.setLevel(logging.INFO)
 
 
 class LabelStudioClient:
@@ -33,59 +36,86 @@ class LabelStudioClient:
         return cls._instance
 
     def sync(self, project):
-        """was sync_dispatched(project)"""
         ls_id = project.config.get("ls_project_id")
         if not ls_id:
             logger.info(f"[{project.name}] sync: no LS project ID, skipping")
+            return
+        current_file = project._current_file
+        if not current_file:
+            logger.info(f"[{project.name}] sync: no current file, skipping")
+            return
+        pf = project._per_file.get(current_file)
+        if not pf:
             return
         try:
             logger.info(f"[{project.name}] sync: fetching tasks for LS project {ls_id}")
             tasks_data = list(self.instance().tasks.list(project=int(ls_id)))
             logger.info(f"[{project.name}] sync: {len(tasks_data)} existing tasks in LS")
-            before = len(project._dispatched_indices)
+            before = len(pf["dispatched"])
             for task in tasks_data:
                 td = task.data
                 fn = str(td.get("file_name", ""))
                 pn = str(td.get("page_nr", ""))
                 si = str(td.get("sentence_index", ""))
-                for s in project._sentences:
+                for s in pf["sentences"]:
                     if str(s["file_name"]) == fn and str(s["page_nr"]) == pn and str(s["sentence_index"]) == si:
-                        project._dispatched_indices.add(s["index"])
+                        pf["dispatched"].add(s["index"])
+                        project._source_file_for_tid[task.id] = current_file
                         break
-            new_matched = len(project._dispatched_indices) - before
-            logger.info(f"[{project.name}] sync: matched {new_matched} new tasks (total dispatched: {len(project._dispatched_indices)})")
+            new_matched = len(pf["dispatched"]) - before
+            logger.info(f"[{project.name}] sync: matched {new_matched} new tasks (total dispatched: {len(pf['dispatched'])})")
         except Exception as e:
             logger.info(f"[{project.name}] sync: request failed: {e}")
 
     def dispatch(self, project):
-        """was dispatch_batch(project)"""
         ls_id = project.config.get("ls_project_id")
         if not ls_id:
             logger.info(f"[{project.name}] dispatch: no LS project ID, skipping")
             return
+        current_file = project._current_file
+        if not current_file:
+            logger.info(f"[{project.name}] dispatch: no current file, skipping")
+            return
+        pf = project._per_file.get(current_file)
+        if not pf:
+            return
         batch_size = max(1, project.config.get("batch_size", DEFAULT_BATCH_SIZE))
-        candidates = rebuild_novelty_cache(project)
-        logger.info(f"[{project.name}] dispatch: {len(candidates)} candidates, {len(project._dispatched_indices)} already dispatched, batch_size={batch_size}")
+        candidates = self._rebuild_novelty_cache(project, pf)
+        logger.info(f"[{project.name}] dispatch: {len(candidates)} candidates, {len(pf['dispatched'])} already dispatched, batch_size={batch_size}")
         if not candidates:
-            logger.info(f"[{project.name}] dispatch: no candidates (total sentences: {len(project._sentences)})")
+            logger.info(f"[{project.name}] dispatch: no candidates (total: {pf['total']})")
             return
         batch = candidates[:batch_size]
         ls_tasks = []
         for idx, _ in batch:
-            s = project._sentences[idx]
+            s = pf["sentences"][idx]
             raw_text = s["text"]
             if project.known_words and _HYPHEN_CANDIDATE_RE.search(raw_text):
                 known_lower = {w.lower() for w in project.known_words}
                 dehyphenised = dehyphenise_v2(raw_text, project.known_words, known_lower, "known-auto-")
                 if len(dehyphenised["text"]) != len(raw_text):
                     logger.info(
-                        f"[{project.name}] Dehyphenated: {raw_text[:80]} \u2192 {dehyphenised['text'][:80]}"
+                        f"[{project.name}] Dehyphenated: {raw_text[:80]} -> {dehyphenised['text'][:80]}"
                     )
                 raw_text = dehyphenised["text"]
+            raw_text = LabelStudioClient._resolve_romanisms(raw_text, project.known_words)
+            clean = _strip_tags(raw_text)
+
+            word_scores = project.ranker.get_word_scores(raw_text)
+            html_parts = []
+            for word, _, flag in word_scores:
+                if flag:
+                    html_parts.append(f'<u style="text-decoration-style: wavy;">{word}</u>')
+                else:
+                    html_parts.append(word)
+            perplexity_html = " ".join(html_parts)
+
             ls_tasks.append({
                 'data': {
-                    'original': HtmlFormatter._tags_to_html(raw_text),
+                    'original': clean,
                     'raw_text': raw_text,
+                    'perplexity_html': perplexity_html,
+                    'source_file': s["source_file"],
                     'file_name': s["file_name"],
                     'page_nr': s["page_nr"],
                     'sentence_index': s["sentence_index"],
@@ -94,16 +124,15 @@ class LabelStudioClient:
                     'page_line': f'sentence {s["sentence_index"]}/{s["total"]} ({(s["sentence_index"] / s["total"]) * 100:.0f}%)',
                 }
             })
-            project._dispatched_indices.add(idx)
+            pf["dispatched"].add(idx)
         try:
             logger.info(f"[{project.name}] dispatch: importing {len(ls_tasks)} tasks to LS project {ls_id}")
             self.instance().projects.import_tasks(id=int(ls_id), request=ls_tasks)
-            logger.info(f"[{project.name}] Dispatched {len(ls_tasks)} tasks")
+            logger.info(f"[{project.name}] Dispatched {len(ls_tasks)} tasks from {current_file}")
         except Exception as e:
             logger.info(f"[{project.name}] Failed to dispatch batch: {e}")
 
     def push_predictions(self, project):
-        """was push_predictions_after_retrain(project)"""
         ls_id = project.config.get("ls_project_id")
         if not ls_id:
             return
@@ -118,27 +147,35 @@ class LabelStudioClient:
             tid = task.id
             if tid in project.annotated_ids:
                 continue
-            raw = task.data.get("raw_text", "")
-            if not raw:
+            raw_text = task.data.get("raw_text", "")
+            original = task.data.get("original", "")
+            if not raw_text or not original:
                 continue
-            score = _compute_score(project, raw)
+
+            _, label_results = LabelFormatter.to_labels(raw_text)
+            score = project.ranker.score_sentence(original, project.known_words)
+
             try:
-                logger.info(f"[{project.name}] push_predictions: pushing score {score:.3f} for task {tid}")
                 self.instance().predictions.create(
                     task=tid,
-                    result=[
-                        {
-                            "from_name": "status",
-                            "to_name": "original",
-                            "type": "choices",
-                            "value": {"choices": ["Accepted"]}
-                        }
-                    ],
+                    result=label_results,
                     score=score,
                     model_version="ranker_v1"
                 )
+                logger.info(f"[{project.name}] push_predictions: pushed {len(label_results)} labels + score {score:.3f} for task {tid}")
             except Exception as e:
                 logger.info(f"[{project.name}] push_predictions: failed for task {tid}: {e}")
+
+    @staticmethod
+    def _rebuild_novelty_cache(project, pf):
+        candidates = []
+        for s in pf["sentences"]:
+            if s["index"] in pf["dispatched"]:
+                continue
+            score = project.ranker.score_sentence(s["text"], project.known_words)
+            candidates.append((s["index"], score))
+        candidates.sort(key=lambda x: -x[1])
+        return candidates
 
     def resolve_user(self, user_id):
         if user_id in self._user_cache:
@@ -166,6 +203,20 @@ class LabelStudioClient:
             return proj_str
         return None
 
+    _ROMANISM_RE = re.compile(r'<romanism>([^<]+)</romanism>')
+
+    @staticmethod
+    def _resolve_romanisms(text, known_words):
+        known_lower = {w.lower() for w in known_words}
+        def replacer(m):
+            word = m.group(1)
+            corrected = (word.replace('ț', 'ţ').replace('ș', 'ş')
+                             .replace('Ț', 'Ţ').replace('Ș', 'Ş'))
+            if corrected.lower() in known_lower:
+                return corrected
+            return m.group(0)
+        return LabelStudioClient._ROMANISM_RE.sub(replacer, text)
+
 
 class ProjectRegistry:
     def __init__(self):
@@ -178,30 +229,20 @@ class ProjectRegistry:
         project = ProjectState(name)
         project.config = self._load_config(name)
 
-        # Load import.json for task list
-        with open(project.import_path) as f:
-            tasks = json.load(f)
-        logger.info(f"[{name}] Loading import.json: {len(tasks)} tasks found")
-        skipped = 0
-        for i, task in enumerate(tasks):
-            td = task.get("data", {})
-            raw = td.get("raw_text", "")
-            if not raw.strip():
-                skipped += 1
-                continue
-            project._sentences.append({
-                "index": len(project._sentences),
-                "text": raw,
-                "file_name": td.get("file_name", ""),
-                "page_nr": td.get("page_nr", 0),
-                "sentence_index": td.get("sentence_index", i + 1),
-                "total": td.get("total_sentences", 1),
-            })
-        if skipped:
-            logger.info(f"[{name}] Skipped {skipped} empty tasks from import.json")
-        logger.info(f"[{name}] Built {len(project._sentences)} sentences from import.json")
+        os.makedirs(project.input_dir, exist_ok=True)
+        all_files = sorted([
+            f for f in os.listdir(project.input_dir)
+            if f.endswith('.json')
+        ])
+        project._file_queue = all_files
+        if not all_files:
+            logger.warning(f"[{name}] No input files found in {project.input_dir}")
 
-        # Create SentenceRanker
+        if all_files:
+            first = all_files[0]
+            project._current_file = first
+            self._load_file_into_project(project, first)
+
         project.ranker = SentenceRanker(
             corpus_path=None,
             limit_first_file=False,
@@ -209,13 +250,68 @@ class ProjectRegistry:
             models_dir=project.models_dir,
         )
 
-        # Load manual tagged data (upsert)
         project.tagged_data, known, old_texts = self._load_manual_tagged(project)
         project.known_words.update(known)
         project.ranker._tagged_texts = [_strip_tags(t) for t in old_texts]
 
         self._projects[name] = project
         return project
+
+    @staticmethod
+    def _load_file_into_project(project, filename):
+        path = os.path.join(project.input_dir, filename)
+        with open(path) as f:
+            tasks = json.load(f)
+        sentences = []
+        skipped = 0
+        for i, task in enumerate(tasks):
+            td = task.get("data", {})
+            raw = td.get("raw_text", "")
+            if not raw.strip():
+                skipped += 1
+                continue
+            sentences.append({
+                "index": len(sentences),
+                "text": raw,
+                "source_file": filename,
+                "file_name": td.get("file_name", ""),
+                "page_nr": td.get("page_nr", 0),
+                "sentence_index": td.get("sentence_index", i + 1),
+                "total": td.get("total_sentences", 1),
+            })
+        project._per_file[filename] = {
+            "sentences": sentences,
+            "dispatched": set(),
+            "annotated": set(),
+            "total": len(sentences),
+        }
+        log_msg = f"[{project.name}] Loaded {len(sentences)} sentences from {filename}"
+        if skipped:
+            log_msg += f" ({skipped} empty skipped)"
+        logger.info(log_msg)
+
+    @staticmethod
+    def _advance_to_next_file(project):
+        current = project._current_file
+        if current and current in project._per_file:
+            pf = project._per_file[current]
+            if len(pf["annotated"]) < pf["total"]:
+                return False
+            logger.info(f"[{project.name}] File {current} fully annotated ({pf['total']}/{pf['total']}). Advancing.")
+            if project._file_queue and project._file_queue[0] == current:
+                project._file_queue.pop(0)
+
+        if not project._file_queue:
+            project._current_file = None
+            logger.info(f"[{project.name}] All files processed.")
+            return False
+
+        next_file = project._file_queue.pop(0)
+        project._current_file = next_file
+        ProjectRegistry._load_file_into_project(project, next_file)
+        logger.info(f"[{project.name}] Advanced to {next_file}")
+        label_studio.dispatch(project)
+        return True
 
     @staticmethod
     def _load_config(name):
@@ -257,7 +353,7 @@ class ProjectState:
         self.name = name
         self.base = os.path.join(RANKER_PROJECTS_DIR, name)
         self.config_path = os.path.join(self.base, "config.json")
-        self.import_path = os.path.join(self.base, "import.json")
+        self.input_dir = os.path.join(self.base, "input")
         self.manual_path = os.path.join(self.base, "manual_tagged_corpus.json")
         self.models_dir = os.path.join(self.base, "models")
 
@@ -267,55 +363,102 @@ class ProjectState:
         self.tagged_data = []
         self.cached_tasks = {}
         self.annotated_ids = set()
-        self._sentences = []
-        self._dispatched_indices = set()
+        self._file_queue = []
+        self._current_file = None
+        self._per_file = {}
+        self._source_file_for_tid = {}
         self._setup_complete = False
 
 
-class HtmlFormatter:
-    _TAG_TO_HTML_RE = re.compile(r'<([a-zA-Z0-9\-_]+)>|</([a-zA-Z0-9\-_]+)>')
-    _TAG_STYLES = {
-        'candidate': 'background:#fff3cd',
-        'left': 'color:#0390fc;font-weight:bold',
-        'right': 'color:#0390fc;font-weight:bold',
-        'romanism': 'color:#dc3545;font-weight:bold',
-        'hyphenated': 'background:#fff3cd',
-        'unknown': 'color:#6f42c1;font-weight:bold',
-        'known-auto-match_exact_case': 'color:#17a2b8',
-        'known-auto-match_lower_case': 'color:#17a2b8',
-        'known-word-bank_exact_case': 'color:#28a745',
-        'known-word-bank_lower_case': 'color:#28a745',
+class LabelFormatter:
+    _TAG_TO_LABEL = {
+        'romanism': 'Romanism',
+        'hyphenated': 'Hyphenated',
+        'candidate': 'Hyphenated',
     }
 
+    _OPEN_TAG_RE = re.compile(r'<([a-zA-Z0-9\-_]+)>')
+
     @classmethod
-    def _tags_to_html(cls, text):
-        def replacer(m):
-            if m.group(1):
-                style = cls._TAG_STYLES.get(m.group(1), '')
-                return f'<span style="{style}">' if style else '<span>'
-            return '</span>'
-        return cls._TAG_TO_HTML_RE.sub(replacer, text)
+    def to_labels(cls, raw_text):
+        clean_parts = []
+        labels = []
+        pos = 0
+        i = 0
 
+        while i < len(raw_text):
+            m = cls._OPEN_TAG_RE.search(raw_text, i)
+            if not m:
+                clean_parts.append(raw_text[i:])
+                break
 
-def _compute_score(project, sentence_text):
-    words = _extract_words(sentence_text)
-    novelty = len(words - project.known_words)
-    return 1.0 / (1.0 + novelty)
+            tag_name = m.group(1)
 
+            if tag_name not in cls._TAG_TO_LABEL:
+                # Skip unknown tag and its matching close tag entirely
+                clean_parts.append(raw_text[i:m.start()])
+                pos += len(raw_text[i:m.start()])
+                close_tag = f'</{tag_name}>'
+                close_idx = raw_text.find(close_tag, m.end())
+                if close_idx != -1:
+                    i = close_idx + len(close_tag)
+                else:
+                    i = m.end()
+                continue
 
-def _compute_novelty(project, text):
-    return len(_extract_words(text) - project.known_words)
+            clean_parts.append(raw_text[i:m.start()])
+            pos += len(raw_text[i:m.start()])
+
+            depth = 1
+            content_start = m.end()
+            j = content_start
+            search_re = re.compile(f'<{re.escape(tag_name)}>|</{re.escape(tag_name)}>')
+            close_match = None
+
+            while j < len(raw_text) and depth > 0:
+                hit = search_re.search(raw_text, j)
+                if not hit:
+                    break
+                if hit.group(0).startswith('</'):
+                    depth -= 1
+                    if depth == 0:
+                        close_match = hit
+                else:
+                    depth += 1
+                j = hit.end()
+
+            if close_match is None:
+                clean_parts.append(raw_text[m.start():])
+                break
+
+            content = raw_text[content_start:close_match.start()]
+            inner_clean = re.sub(r'<[^>]+>', '', content)
+
+            label_name = cls._TAG_TO_LABEL[tag_name]
+            labels.append({
+                "from_name": "label",
+                "to_name": "original",
+                "type": "labels",
+                "value": {
+                    "start": pos,
+                    "end": pos + len(inner_clean),
+                    "text": inner_clean,
+                    "labels": [label_name],
+                }
+            })
+            clean_parts.append(inner_clean)
+            pos += len(inner_clean)
+            i = close_match.end()
+
+        return ''.join(clean_parts), labels
+
 
 
 def rebuild_novelty_cache(project):
-    candidates = []
-    for s in project._sentences:
-        if s["index"] in project._dispatched_indices:
-            continue
-        n = _compute_novelty(project, s["text"])
-        candidates.append((s["index"], n))
-    candidates.sort(key=lambda x: -x[1])
-    return candidates
+    if not project._current_file or project._current_file not in project._per_file:
+        return []
+    pf = project._per_file[project._current_file]
+    return LabelStudioClient._rebuild_novelty_cache(project, pf)
 
 
 label_studio = LabelStudioClient()
@@ -324,7 +467,11 @@ project_registry = ProjectRegistry()
 
 def handle_setup(project_name):
     project = project_registry.load_or_create(project_name)
-    logger.info(f"[{project_name}] Setup: {len(project._sentences)} sentences, LS project ID: {project.config.get('ls_project_id')}")
+    sentences_count = 0
+    current_file = project._current_file
+    if current_file and current_file in project._per_file:
+        sentences_count = project._per_file[current_file]["total"]
+    logger.info(f"[{project_name}] Setup: {sentences_count} sentences, LS project ID: {project.config.get('ls_project_id')}")
 
     batch_size_arg = request.args.get("batch_size")
     if batch_size_arg is not None:
@@ -361,20 +508,34 @@ def handle_setup(project_name):
     ls_id = project.config.get("ls_project_id")
     if ls_id:
         try:
-            if project._sentences:
-                s = project._sentences[0]
+            if current_file and current_file in project._per_file:
+                s = project._per_file[current_file]["sentences"][0]
                 verification_raw = s["text"]
                 if project.known_words and _HYPHEN_CANDIDATE_RE.search(verification_raw):
                     known_lower = {w.lower() for w in project.known_words}
                     dehyphenised = dehyphenise_v2(verification_raw, project.known_words, known_lower, "known-auto-")
                     if len(dehyphenised["text"]) != len(verification_raw):
                         logger.info(
-                            f"[{project_name}] Verif dehyphenated: {verification_raw[:80]} \u2192 {dehyphenised['text'][:80]}"
+                            f"[{project_name}] Verif dehyphenated: {verification_raw[:80]} -> {dehyphenised['text'][:80]}"
                         )
                     verification_raw = dehyphenised["text"]
+                verification_raw = LabelStudioClient._resolve_romanisms(verification_raw, project.known_words)
+                clean = _strip_tags(verification_raw)
+
+                word_scores = project.ranker.get_word_scores(verification_raw)
+                html_parts = []
+                for word, _, flag in word_scores:
+                    if flag:
+                        html_parts.append(f'<u style="text-decoration-style: wavy;">{word}</u>')
+                    else:
+                        html_parts.append(word)
+                perplexity_html = " ".join(html_parts)
+
                 verification_data = {
-                    'original': HtmlFormatter._tags_to_html(verification_raw),
+                    'original': clean,
                     'raw_text': verification_raw,
+                    'perplexity_html': perplexity_html,
+                    'source_file': s["source_file"],
                     'file_name': s["file_name"],
                     'page_nr': s["page_nr"],
                     'sentence_index': s["sentence_index"],
@@ -410,38 +571,30 @@ def handle_predict(project_name):
     for task in tasks:
         tid = task.get("id")
         task_data = task.get("data", {})
-        raw = task_data.get("raw_text", "")
+        raw_text = task_data.get("raw_text", "")
+        original = task_data.get("original", "")
 
         project.cached_tasks[tid] = {
-            "raw_text": raw,
+            "raw_text": raw_text,
+            "original": original,
             "file_name": task_data.get("file_name", ""),
             "page_nr": task_data.get("page_nr"),
             "sentence_index": task_data.get("sentence_index"),
         }
 
-        score = project.ranker.score_sentence(raw, project.known_words)
+        source_file = task_data.get("source_file", "")
+        if source_file and tid is not None:
+            project._source_file_for_tid[tid] = source_file
 
-        if tid in project.annotated_ids:
-            results.append({
-                "task": tid,
-                "score": 1.0,
-                "result": [
-                    {
-                        "from_name": "status",
-                        "to_name": "original",
-                        "type": "choices",
-                        "value": {"choices": ["Accepted"]}
-                    }
-                ],
-                "model_version": "ranker_v1"
-            })
-        else:
-            results.append({
-                "task": tid,
-                "score": score,
-                "result": [],
-                "model_version": "ranker_v1"
-            })
+        _, label_results = LabelFormatter.to_labels(raw_text)
+        score = project.ranker.score_sentence(original, project.known_words)
+
+        results.append({
+            "task": tid,
+            "score": score,
+            "result": label_results,
+            "model_version": "ranker_v1"
+        })
 
     return jsonify({"results": results})
 
@@ -482,40 +635,88 @@ def handle_webhook(project_name):
         tid = task.get("id")
         result_list = annotation.get("result", [])
 
-        curated_text = None
-        status_choice = None
+        label_results_raw = [r for r in result_list if r.get("type") == "labels"]
+        textarea_results = [r for r in result_list if r.get("type") == "textarea"]
+        choice_results = [r for r in result_list if r.get("type") == "choices"]
 
-        for r in result_list:
-            if r.get("from_name") == "curated":
-                curated_text = r.get("value", {}).get("text", [None])[0]
-            elif r.get("from_name") == "status":
-                status_choice = r.get("value", {}).get("choices", [None])[0]
+        status_choice = None
+        for r in choice_results:
+            choices = r.get("value", {}).get("choices", [])
+            if choices:
+                status_choice = choices[0]
+
+        cached = project.cached_tasks.get(tid, {})
+        original = cached.get("original", "")
+        raw_text = cached.get("raw_text", "")
+
+        region_spans = {}
+        for r in label_results_raw:
+            rid = r.get("id")
+            val = r.get("value", {})
+            region_spans[rid] = (val.get("start"), val.get("end"))
+
+        edits = []
+        for r in textarea_results:
+            rid = r.get("id")
+            if rid in region_spans:
+                start, end = region_spans[rid]
+                new_text = r.get("value", {}).get("text", [None])[0]
+                if new_text and new_text != original[start:end]:
+                    edits.append((start, end, new_text))
+
+        # Collect Drop string regions
+        drops = []
+        for r in label_results_raw:
+            if "Drop string" in r.get("value", {}).get("labels", []):
+                v = r["value"]
+                drops.append((v["start"], v["end"]))
+
+        # Merge edits and drops (edit wins over drop on same span)
+        edit_spans = {(s, e) for (s, e, _) in edits}
+        all_changes = list(edits)
+        for start, end in drops:
+            if (start, end) not in edit_spans:
+                all_changes.append((start, end, ""))
+
+        # Apply right-to-left to preserve offsets
+        curated = original
+        for start, end, replacement in sorted(all_changes, key=lambda x: -x[0]):
+            curated = curated[:start] + replacement + curated[end:]
 
         if tid is not None:
             project.annotated_ids.add(tid)
+            source_file = project._source_file_for_tid.get(tid)
+            if source_file and source_file in project._per_file:
+                pf = project._per_file[source_file]
+                for s in pf["sentences"]:
+                    key_match = (
+                        str(s["file_name"]) == str(cached.get("file_name", ""))
+                        and str(s["page_nr"]) == str(cached.get("page_nr", ""))
+                        and str(s["sentence_index"]) == str(cached.get("sentence_index", ""))
+                    )
+                    if key_match:
+                        pf["annotated"].add(s["index"])
+                        break
 
-        if status_choice == "Rejected":
-            project.tagged_data.append({
-                "before": project.cached_tasks.get(tid, {}).get("raw_text", ""),
-                "tagged": None,
-                "rejected": True,
-                "author": author,
-            })
-            ProjectRegistry._save_manual_tagged(project)
+        entry = {
+            "before": raw_text,
+            "tagged": None if status_choice == "Rejected" else curated,
+            "rejected": status_choice == "Rejected",
+            "source_file": cached.get("source_file", ""),
+            "author": author,
+            "label_result": label_results_raw,
+        }
+        project.tagged_data.append(entry)
+        ProjectRegistry._save_manual_tagged(project)
 
-        elif curated_text:
-            project.tagged_data.append({
-                "before": project.cached_tasks.get(tid, {}).get("raw_text", ""),
-                "tagged": curated_text,
-                "rejected": False,
-                "author": author,
-            })
-            ProjectRegistry._save_manual_tagged(project)
-            project.known_words.update(_extract_words(curated_text))
-            project.ranker.add_tagged(curated_text)
+        if status_choice != "Rejected":
+            project.known_words.update(_extract_words(curated))
+            project.ranker.add_tagged(curated)
 
             if len(project.tagged_data) % project.config.get("batch_size", DEFAULT_BATCH_SIZE) == 0:
                 label_studio.dispatch(project)
+
+        ProjectRegistry._advance_to_next_file(project)
 
     elif action == "START_TRAINING":
         logger.info(f"[{project_name}] START_TRAINING received")
@@ -557,6 +758,13 @@ def handle_push(project_name):
     project = project_registry.load_or_create(project_name)
     logger.info(f"[{project_name}] /push called")
 
+    current_file = project._current_file
+    if not current_file:
+        return jsonify({"result": "ok", "message": "All files processed"})
+    pf = project._per_file.get(current_file)
+    if not pf:
+        return jsonify({"result": "ok", "message": "No current file data"})
+
     ls_id = project.config.get("ls_project_id")
     if not ls_id:
         return jsonify({"result": "error", "message": "No LS project ID configured"}), 400
@@ -566,33 +774,47 @@ def handle_push(project_name):
     if not candidates:
         return jsonify({"result": "ok", "message": "No undispatched sentences remaining"})
 
-    sentence_index, _ = candidates[0]
-    sentence = project._sentences[sentence_index]
-    raw_text = sentence["text"]
+    idx, _ = candidates[0]
+    s = pf["sentences"][idx]
+    raw_text = s["text"]
     if project.known_words and _HYPHEN_CANDIDATE_RE.search(raw_text):
         known_lower = {w.lower() for w in project.known_words}
         dehyphenised = dehyphenise_v2(raw_text, project.known_words, known_lower, "known-auto-")
         if len(dehyphenised["text"]) != len(raw_text):
-            logger.info(f"[{project_name}] /push dehyphenated: {raw_text[:80]} \u2192 {dehyphenised['text'][:80]}")
+            logger.info(f"[{project_name}] /push dehyphenated: {raw_text[:80]} -> {dehyphenised['text'][:80]}")
         raw_text = dehyphenised["text"]
+
+    raw_text = LabelStudioClient._resolve_romanisms(raw_text, project.known_words)
+    clean = _strip_tags(raw_text)
+
+    word_scores = project.ranker.get_word_scores(raw_text)
+    html_parts = []
+    for word, _, flag in word_scores:
+        if flag:
+            html_parts.append(f'<u style="text-decoration-style: wavy;">{word}</u>')
+        else:
+            html_parts.append(word)
+    perplexity_html = " ".join(html_parts)
 
     task_data = {
         'data': {
-            'original': HtmlFormatter._tags_to_html(raw_text),
+            'original': clean,
             'raw_text': raw_text,
-            'file_name': sentence["file_name"],
-            'page_nr': sentence["page_nr"],
-            'sentence_index': sentence["sentence_index"],
-            'total_sentences': sentence["total"],
-            'file_line': f'{sentence["file_name"]} | page {sentence["page_nr"] + 1}',
-            'page_line': f'sentence {sentence["sentence_index"]}/{sentence["total"]} ({(sentence["sentence_index"] / sentence["total"]) * 100:.0f}%)',
+            'perplexity_html': perplexity_html,
+            'source_file': s["source_file"],
+            'file_name': s["file_name"],
+            'page_nr': s["page_nr"],
+            'sentence_index': s["sentence_index"],
+            'total_sentences': s["total"],
+            'file_line': f'{s["file_name"]} | page {s["page_nr"] + 1}',
+            'page_line': f'sentence {s["sentence_index"]}/{s["total"]} ({(s["sentence_index"] / s["total"]) * 100:.0f}%)',
         }
     }
 
     try:
         label_studio.instance().projects.import_tasks(id=int(ls_id), request=[task_data])
-        project._dispatched_indices.add(sentence_index)
-        logger.info(f"[{project_name}] /push dispatched sentence {sentence_index}")
+        pf["dispatched"].add(idx)
+        logger.info(f"[{project_name}] /push dispatched sentence {idx} from {current_file}")
     except Exception as error:
         logger.info(f"[{project_name}] /push failed: {error}")
         return jsonify({"result": "error", "message": str(error)}), 500
@@ -600,6 +822,6 @@ def handle_push(project_name):
     return jsonify({
         "result": "ok",
         "message": "Pushed 1 sentence",
-        "index": sentence_index,
-        "raw_text": raw_text[:120],
+        "index": idx,
+        "original": clean[:120],
     })

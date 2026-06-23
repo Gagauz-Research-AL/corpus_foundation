@@ -37,8 +37,14 @@ COPY ranker_server.py /workspace/ranker_server.py
 COPY ranker_server_files/ /workspace/ranker_server_files/
 COPY tagger_files/ /workspace/tagger_files/
 COPY dehyphenise_util.py /workspace/dehyphenise_util.py
+COPY labelstudio_export.py /workspace/labelstudio_export.py
+COPY deromanised_corpus.json /workspace/deromanised_corpus.json
 
-RUN mkdir -p /workspace/ranker_projects
+# Pre-generate default input for project "Default" (outside VOLUME path so bind mounts don't hide it)
+RUN mkdir -p /workspace/default_project_data/Default/input && \
+    python3 /workspace/labelstudio_export.py \
+      --input /workspace/deromanised_corpus.json \
+      --output /workspace/default_project_data/Default/input/001_deromanised.json
 
 ENV RANKER_PROJECTS_DIR=/workspace/ranker_projects
 ENV LABEL_STUDIO_URL=http://172.17.0.1:8080
@@ -46,8 +52,6 @@ ENV LABEL_STUDIO_API_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIj
 ENV RANKER_PORT=9090
 
 EXPOSE 9090
-
-VOLUME /workspace/ranker_projects
 
 CMD ["python3", "/workspace/ranker_server.py"]
 
