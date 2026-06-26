@@ -9,7 +9,7 @@ import sentencepiece as spm
 import morfessor
 from collections import defaultdict, Counter
 
-_SENTENCE_SPLIT_RE = re.compile(r"(?<!(?<![A-ZÄÜÖÇŢŞ])[A-ZÄÜÖÇŢŞ]\.)(?<=\.|!|\?)\s*(?=[A-ZÄÜÖÇŢŞ][^.!?]{4})")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<!(?<![A-ZÄÜÖÇŢŞ])[A-ZÄÜÖÇŢŞ]\.)(?<=\.|!|\?|;)\s*(?=[A-ZÄÜÖÇŢŞ][^.!?]{4})")
 _TAG_RE = re.compile(r'<[^>]+>')
 _PUNCTUATION = set(string.punctuation)
 
@@ -202,7 +202,7 @@ class SentenceRanker:
 
         subprocess.run(f"{lmplz_bin} -o 3 < {tokenized_file} > {arpa_path} --discount_fallback",
                        shell=True, check=True)
-        subprocess.run([build_bin, arpa_path, bin_path], check=True)
+        subprocess.run([build_bin, "-s", arpa_path, bin_path], check=True)
 
         return kenlm.Model(bin_path)
 
@@ -249,7 +249,7 @@ class SentenceRanker:
         
         subprocess.run(f"{lmplz_bin} -o 3 < {tokenized_file} > {arpa_path} --discount_fallback", 
                        shell=True, check=True)
-        subprocess.run([build_bin, arpa_path, bin_path], check=True)
+        subprocess.run([build_bin, "-s", arpa_path, bin_path], check=True)
         
         return kenlm.Model(bin_path)
 

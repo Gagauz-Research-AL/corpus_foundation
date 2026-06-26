@@ -17,6 +17,9 @@ LABEL_STUDIO_API_KEY = os.environ.get("LABEL_STUDIO_API_KEY", "")
 DEFAULT_BATCH_SIZE = 5
 
 logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logger.addHandler(logging.StreamHandler())
+    logger.setLevel(logging.INFO)
 
 
 class LabelStudioClient:
@@ -82,6 +85,7 @@ class LabelStudioClient:
                         f"[{project.name}] Dehyphenated: {raw_text[:80]} \u2192 {dehyphenised['text'][:80]}"
                     )
                 raw_text = dehyphenised["text"]
+            score = _compute_score(project, raw_text)
             ls_tasks.append({
                 'data': {
                     'original': HtmlFormatter._tags_to_html(raw_text),
@@ -92,7 +96,12 @@ class LabelStudioClient:
                     'total_sentences': s["total"],
                     'file_line': f'{s["file_name"]} | page {s["page_nr"] + 1}',
                     'page_line': f'sentence {s["sentence_index"]}/{s["total"]} ({(s["sentence_index"] / s["total"]) * 100:.0f}%)',
-                }
+                },
+                'predictions': [{
+                    'result': [{'from_name': 'status', 'to_name': 'original', 'type': 'choices', 'value': {'choices': ['Accepted']}}],
+                    'score': score,
+                    'model_version': 'ranker_v1',
+                }],
             })
             project._dispatched_indices.add(idx)
         try:
@@ -101,44 +110,6 @@ class LabelStudioClient:
             logger.info(f"[{project.name}] Dispatched {len(ls_tasks)} tasks")
         except Exception as e:
             logger.info(f"[{project.name}] Failed to dispatch batch: {e}")
-
-    def push_predictions(self, project):
-        """was push_predictions_after_retrain(project)"""
-        ls_id = project.config.get("ls_project_id")
-        if not ls_id:
-            return
-        try:
-            logger.info(f"[{project.name}] push_predictions: fetching tasks for LS project {ls_id}")
-            tasks = list(self.instance().tasks.list(project=int(ls_id)))
-        except Exception as e:
-            logger.info(f"[{project.name}] push_predictions: failed to fetch tasks: {e}")
-            return
-
-        for task in tasks:
-            tid = task.id
-            if tid in project.annotated_ids:
-                continue
-            raw = task.data.get("raw_text", "")
-            if not raw:
-                continue
-            score = _compute_score(project, raw)
-            try:
-                logger.info(f"[{project.name}] push_predictions: pushing score {score:.3f} for task {tid}")
-                self.instance().predictions.create(
-                    task=tid,
-                    result=[
-                        {
-                            "from_name": "status",
-                            "to_name": "original",
-                            "type": "choices",
-                            "value": {"choices": ["Accepted"]}
-                        }
-                    ],
-                    score=score,
-                    model_version="ranker_v1"
-                )
-            except Exception as e:
-                logger.info(f"[{project.name}] push_predictions: failed for task {tid}: {e}")
 
     def resolve_user(self, user_id):
         if user_id in self._user_cache:
@@ -265,11 +236,9 @@ class ProjectState:
         self.ranker = None
         self.known_words = set()
         self.tagged_data = []
-        self.cached_tasks = {}
         self.annotated_ids = set()
         self._sentences = []
         self._dispatched_indices = set()
-        self._setup_complete = False
 
 
 class HtmlFormatter:
@@ -351,99 +320,9 @@ def handle_setup(project_name):
         logger.info(f"[{project_name}] WARNING: could not extract LS project ID from request body")
 
     label_studio.sync(project)
-    if project._setup_complete:
-        logger.info(f"[{project_name}] Setup already done this session, skipping dispatch")
-        return jsonify({"model_version": "ranker_v1"})
-
-    label_studio.dispatch(project)
-    project._setup_complete = True
-
-    ls_id = project.config.get("ls_project_id")
-    if ls_id:
-        try:
-            if project._sentences:
-                s = project._sentences[0]
-                verification_raw = s["text"]
-                if project.known_words and _HYPHEN_CANDIDATE_RE.search(verification_raw):
-                    known_lower = {w.lower() for w in project.known_words}
-                    dehyphenised = dehyphenise_v2(verification_raw, project.known_words, known_lower, "known-auto-")
-                    if len(dehyphenised["text"]) != len(verification_raw):
-                        logger.info(
-                            f"[{project_name}] Verif dehyphenated: {verification_raw[:80]} \u2192 {dehyphenised['text'][:80]}"
-                        )
-                    verification_raw = dehyphenised["text"]
-                verification_data = {
-                    'original': HtmlFormatter._tags_to_html(verification_raw),
-                    'raw_text': verification_raw,
-                    'file_name': s["file_name"],
-                    'page_nr': s["page_nr"],
-                    'sentence_index': s["sentence_index"],
-                    'total_sentences': s["total"],
-                    'file_line': f'{s["file_name"]} | page {s["page_nr"] + 1}',
-                    'page_line': f'sentence {s["sentence_index"]}/{s["total"]} ({(s["sentence_index"] / s["total"]) * 100:.0f}%)',
-                }
-            else:
-                verification_data = {"source": "ranker_setup", "message": "setup verification (no sentences)"}
-            label_studio.instance().tasks.create(
-                project=int(ls_id),
-                data=verification_data,
-            )
-            logger.info(f"[{project_name}] Setup verification task created in project {ls_id}")
-        except Exception as e:
-            logger.info(f"[{project_name}] Setup verification FAILED: {e}")
-
+    if len(project._dispatched_indices) == 0:
+        label_studio.dispatch(project)
     return jsonify({"model_version": "ranker_v1"})
-
-
-def handle_predict(project_name):
-    project = project_registry.load_or_create(project_name)
-    data = request.get_json(force=True)
-
-    ls_id = label_studio.extract_project_id(data)
-    if ls_id:
-        project.config["ls_project_id"] = ls_id
-        ProjectRegistry._save_config(project)
-
-    tasks = data.get("tasks", [])
-    results = []
-
-    for task in tasks:
-        tid = task.get("id")
-        task_data = task.get("data", {})
-        raw = task_data.get("raw_text", "")
-
-        project.cached_tasks[tid] = {
-            "raw_text": raw,
-            "file_name": task_data.get("file_name", ""),
-            "page_nr": task_data.get("page_nr"),
-            "sentence_index": task_data.get("sentence_index"),
-        }
-
-        score = project.ranker.score_sentence(raw, project.known_words)
-
-        if tid in project.annotated_ids:
-            results.append({
-                "task": tid,
-                "score": 1.0,
-                "result": [
-                    {
-                        "from_name": "status",
-                        "to_name": "original",
-                        "type": "choices",
-                        "value": {"choices": ["Accepted"]}
-                    }
-                ],
-                "model_version": "ranker_v1"
-            })
-        else:
-            results.append({
-                "task": tid,
-                "score": score,
-                "result": [],
-                "model_version": "ranker_v1"
-            })
-
-    return jsonify({"results": results})
 
 
 def handle_webhook(project_name):
@@ -494,9 +373,11 @@ def handle_webhook(project_name):
         if tid is not None:
             project.annotated_ids.add(tid)
 
+        raw_text = task.get("data", {}).get("raw_text", "")
+
         if status_choice == "Rejected":
             project.tagged_data.append({
-                "before": project.cached_tasks.get(tid, {}).get("raw_text", ""),
+                "before": raw_text,
                 "tagged": None,
                 "rejected": True,
                 "author": author,
@@ -505,7 +386,7 @@ def handle_webhook(project_name):
 
         elif curated_text:
             project.tagged_data.append({
-                "before": project.cached_tasks.get(tid, {}).get("raw_text", ""),
+                "before": raw_text,
                 "tagged": curated_text,
                 "rejected": False,
                 "author": author,
@@ -515,6 +396,7 @@ def handle_webhook(project_name):
             project.ranker.add_tagged(curated_text)
 
             if len(project.tagged_data) % project.config.get("batch_size", DEFAULT_BATCH_SIZE) == 0:
+                label_studio.sync(project)
                 label_studio.dispatch(project)
 
     elif action == "START_TRAINING":
@@ -532,25 +414,6 @@ def handle_webhook(project_name):
             project.annotated_ids.discard(tid)
 
     return jsonify({"result": "ok", "status": "ok"}), 201
-
-
-def handle_train(project_name):
-    project = project_registry.load_or_create(project_name)
-    logger.info(f"[{project_name}] /train called")
-
-    project.ranker._tagged_texts = [
-        _strip_tags(e["tagged"]) for e in project.tagged_data if e.get("tagged")
-    ]
-    project.ranker._train_models()
-    logger.info(f"[{project_name}] Retrained on {len(project.ranker._tagged_texts)} texts")
-
-    label_studio.push_predictions(project)
-
-    proj_id = project.config.get("ls_project_id", "unknown")
-    return jsonify({
-        "result": "ok",
-        "message": f"Project {proj_id} retrained on {len(project.ranker._tagged_texts)} tagged texts",
-    })
 
 
 def handle_push(project_name):
@@ -576,6 +439,7 @@ def handle_push(project_name):
             logger.info(f"[{project_name}] /push dehyphenated: {raw_text[:80]} \u2192 {dehyphenised['text'][:80]}")
         raw_text = dehyphenised["text"]
 
+    score = _compute_score(project, raw_text)
     task_data = {
         'data': {
             'original': HtmlFormatter._tags_to_html(raw_text),
@@ -586,7 +450,12 @@ def handle_push(project_name):
             'total_sentences': sentence["total"],
             'file_line': f'{sentence["file_name"]} | page {sentence["page_nr"] + 1}',
             'page_line': f'sentence {sentence["sentence_index"]}/{sentence["total"]} ({(sentence["sentence_index"] / sentence["total"]) * 100:.0f}%)',
-        }
+        },
+        'predictions': [{
+            'result': [{'from_name': 'status', 'to_name': 'original', 'type': 'choices', 'value': {'choices': ['Accepted']}}],
+            'score': score,
+            'model_version': 'ranker_v1',
+        }],
     }
 
     try:

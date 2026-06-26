@@ -355,11 +355,9 @@ python3 ranker_server.py
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
 | `/health` | GET | Label Studio connectivity check |
-| `/predict` | POST | Scores tasks by word novelty vs known word set (lower score = more novel = shown first) |
-| `/update` | POST | Receives completed annotations, persists to `manual_tagged_corpus.json`, calls `SentenceRanker.add_tagged()` which triggers morfessor/KenLM retraining every N annotations |
-| `/rebuild` | POST | Forces model retrain and pushes updated predictions to all remaining tasks via Label Studio API |
-
-**Incremental learning:** Same `retrain_every` threshold (20 annotations) as the CLI tagger. After retraining, the server pushes updated prediction scores to Label Studio for all unannotated tasks, re-sorting them by current novelty.
+| `/setup` | POST | Load project, sync with Label Studio (mark already-dispatched tasks) |
+| `/webhook` | POST | Receive LS annotations, persist, trigger retraining, dispatch next batch |
+| `/push` | POST | Manually dispatch one sentence with prediction score (for stuck scenarios) |
 
 **Configuration via environment variables:**
 
@@ -372,7 +370,7 @@ python3 ranker_server.py
 
 **Setup in Label Studio:**
 - Settings → Machine Learning → Add Model → `http://localhost:9090`
-- Captures project ID automatically from `/predict` / `/update` requests
+- Captures project ID automatically from `/setup` and `/webhook` requests
 
 ### Docker Container (`Dockerfile.ranker`)
 

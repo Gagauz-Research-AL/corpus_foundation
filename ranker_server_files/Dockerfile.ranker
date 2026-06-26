@@ -38,7 +38,8 @@ COPY ranker_server_files/ /workspace/ranker_server_files/
 COPY tagger_files/ /workspace/tagger_files/
 COPY dehyphenise_util.py /workspace/dehyphenise_util.py
 
-RUN mkdir -p /workspace/ranker_projects
+RUN mkdir -p /workspace/ranker_projects/Default
+COPY labelstudio_import.json /workspace/ranker_projects/Default/import.json
 
 ENV RANKER_PROJECTS_DIR=/workspace/ranker_projects
 ENV LABEL_STUDIO_URL=http://172.17.0.1:8080
