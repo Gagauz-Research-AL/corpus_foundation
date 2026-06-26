@@ -41,6 +41,7 @@ class LabelStudioClient:
         if not ls_id:
             logger.info(f"[{project.name}] sync: no LS project ID, skipping")
             return
+        project._dispatched_indices.clear()
         try:
             logger.info(f"[{project.name}] sync: fetching tasks for LS project {ls_id}")
             tasks_data = list(self.instance().tasks.list(project=int(ls_id)))
@@ -85,7 +86,7 @@ class LabelStudioClient:
                         f"[{project.name}] Dehyphenated: {raw_text[:80]} \u2192 {dehyphenised['text'][:80]}"
                     )
                 raw_text = dehyphenised["text"]
-            score = _compute_score(project, raw_text)
+            score = project.ranker.score_sentence(raw_text, project.known_words)
             ls_tasks.append({
                 'data': {
                     'original': HtmlFormatter._tags_to_html(raw_text),
@@ -266,11 +267,6 @@ class HtmlFormatter:
         return cls._TAG_TO_HTML_RE.sub(replacer, text)
 
 
-def _compute_score(project, sentence_text):
-    words = _extract_words(sentence_text)
-    novelty = len(words - project.known_words)
-    return 1.0 / (1.0 + novelty)
-
 
 def _compute_novelty(project, text):
     return len(_extract_words(text) - project.known_words)
@@ -439,7 +435,7 @@ def handle_push(project_name):
             logger.info(f"[{project_name}] /push dehyphenated: {raw_text[:80]} \u2192 {dehyphenised['text'][:80]}")
         raw_text = dehyphenised["text"]
 
-    score = _compute_score(project, raw_text)
+    score = project.ranker.score_sentence(raw_text, project.known_words)
     task_data = {
         'data': {
             'original': HtmlFormatter._tags_to_html(raw_text),

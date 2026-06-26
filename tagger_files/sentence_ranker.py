@@ -9,7 +9,8 @@ import sentencepiece as spm
 import morfessor
 from collections import defaultdict, Counter
 
-_SENTENCE_SPLIT_RE = re.compile(r"(?<!(?<![A-ZÄÜÖÇŢŞ])[A-ZÄÜÖÇŢŞ]\.)(?<=\.|!|\?|;)\s*(?=[A-ZÄÜÖÇŢŞ][^.!?]{4})")
+from tagger_files.sentence_splitter import _split_sentences, _SENTENCE_SPLIT_RE
+
 _TAG_RE = re.compile(r'<[^>]+>')
 _PUNCTUATION = set(string.punctuation)
 
@@ -28,9 +29,6 @@ def _extract_words(text):
             result.add(w)
     return result
 
-def _split_sentences(text):
-    parts = _SENTENCE_SPLIT_RE.split(text)
-    return [p.strip() for p in parts if p.strip()]
 
 def _tokenize(text, sp_model):
     return " ".join(sp_model.encode_as_pieces(text))
@@ -135,7 +133,7 @@ class SentenceRanker:
         if self._use_perplexity and self._klm_morph:
             tokenized = _tokenize_morph(clean, self._morfessor)
             perp = self._klm_morph.perplexity(tokenized)
-            return 0.7 * math.log(max(perp, 1.0)) + 0.3 * novelty
+            return (0.7 * math.log(max(perp, 1.0)) + 0.3 * novelty) / 100.0
         return 1.0 / (1.0 + novelty)
 
     def _train_morfessor(self, train_file):

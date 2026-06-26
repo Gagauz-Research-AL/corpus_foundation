@@ -5,7 +5,9 @@ docker cp opencode:workspace/corpus_foundation/ranker_server_files/services.py .
 docker cp opencode:workspace/corpus_foundation/ranker_server_files/Dockerfile.ranker ./../ranker_server_files/
 docker cp opencode:workspace/corpus_foundation/tagger_files ./../
 
-python3 ./../labelstudio_import.json
+docker cp opencode:workspace/corpus_foundation/labelstudio_export.py ./../
+
+python ./../labelstudio_export.py --input ../deromanised_corpus.json --output ../labelstudio_import.json
 
 docker build -f ../ranker_server_files\Dockerfile.ranker -t gagauz-ranker ./../
 docker container stop gagauz-ranker

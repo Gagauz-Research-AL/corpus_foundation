@@ -5,6 +5,7 @@ tagger_files/*.arpa
 tagger_files/*.bin
 tagger_files/*.json
 tagger_files/*.txt
+*__pycache__*
 # BEGIN corpus/PDF/env purge
 *.pdf
 .env

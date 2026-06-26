@@ -2,7 +2,7 @@ import json
 import re
 import argparse
 
-from tagger_files.sentence_ranker import _split_sentences
+from tagger_files.sentence_splitter import _split_sentences
 
 _TAG_RE = re.compile(r'<([a-zA-Z0-9\-_]+)>|</([a-zA-Z0-9\-_]+)>')
 
