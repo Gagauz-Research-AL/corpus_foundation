@@ -9,7 +9,7 @@ import sentencepiece as spm
 import morfessor
 from collections import defaultdict, Counter
 
-_SENTENCE_SPLIT_RE = re.compile(r"(?<!(?<![A-ZÄÜÖÇŢŞ])[A-ZÄÜÖÇŢŞ]\.)(?<=\.|!|\?|;)\s*(?=[A-ZÄÜÖÇŢŞ][^.!?;]{4})")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<!(?<![A-ZÄÜÖÇŢŞ])[A-ZÄÜÖÇŢŞ]\.)(?<=\.|!|\?)\s*(?=[A-ZÄÜÖÇŢŞ][^.!?]{4})")
 _TAG_RE = re.compile(r'<[^>]+>')
 _PUNCTUATION = set(string.punctuation)
 
@@ -135,29 +135,8 @@ class SentenceRanker:
         if self._use_perplexity and self._klm_morph:
             tokenized = _tokenize_morph(clean, self._morfessor)
             perp = self._klm_morph.perplexity(tokenized)
-            combined = 0.7 * math.log(max(perp, 1.0)) + 0.3 * novelty
-            return 1.0 - 1.0 / (1.0 + combined)
-        return 1.0 - 1.0 / (1.0 + novelty)
-
-    def get_word_scores(self, text):
-        clean = _strip_tags(text)
-        words = clean.split()
-        if not self._use_perplexity or not self._klm_morph or not self._morfessor:
-            return [(w, 0.0, False) for w in words]
-
-        word_probs = []
-        for word in words:
-            segs, _ = self._morfessor.viterbi_segment(word)
-            tokenized = " ".join(segs + ["<w>"])
-            perp = self._klm_morph.perplexity(tokenized)
-            word_probs.append((word, perp))
-
-        if not word_probs:
-            return [(w, 0.0, False) for w in words]
-
-        sorted_perps = sorted(p for _, p in word_probs)
-        threshold = sorted_perps[max(0, len(sorted_perps) * 9 // 10)]
-        return [(word, perp, perp >= threshold) for word, perp in word_probs]
+            return 0.7 * math.log(max(perp, 1.0)) + 0.3 * novelty
+        return 1.0 / (1.0 + novelty)
 
     def _train_morfessor(self, train_file):
         words = []
@@ -223,7 +202,7 @@ class SentenceRanker:
 
         subprocess.run(f"{lmplz_bin} -o 3 < {tokenized_file} > {arpa_path} --discount_fallback",
                        shell=True, check=True)
-        subprocess.run([build_bin, "-s", arpa_path, bin_path], check=True)
+        subprocess.run([build_bin, arpa_path, bin_path], check=True)
 
         return kenlm.Model(bin_path)
 
@@ -270,7 +249,7 @@ class SentenceRanker:
         
         subprocess.run(f"{lmplz_bin} -o 3 < {tokenized_file} > {arpa_path} --discount_fallback", 
                        shell=True, check=True)
-        subprocess.run([build_bin, "-s", arpa_path, bin_path], check=True)
+        subprocess.run([build_bin, arpa_path, bin_path], check=True)
         
         return kenlm.Model(bin_path)
 
