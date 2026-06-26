@@ -7,7 +7,7 @@ from datetime import datetime
 from flask import request, jsonify
 from label_studio_sdk import LabelStudio
 
-from tagger_files.sentence_ranker import SentenceRanker, _extract_words, _strip_tags
+from tagger_files.sentence_ranker import SentenceRanker, _extract_words, _strip_tags, _tokenize_morph
 from dehyphenise_util import dehyphenise_v2, _HYPHEN_CANDIDATE_RE
 
 
@@ -268,17 +268,28 @@ class HtmlFormatter:
 
 
 
-def _compute_novelty(project, text):
-    return len(_extract_words(text) - project.known_words)
-
-
 def rebuild_novelty_cache(project):
     candidates = []
     for s in project._sentences:
         if s["index"] in project._dispatched_indices:
             continue
-        n = _compute_novelty(project, s["text"])
-        candidates.append((s["index"], n))
+        text = s["text"]
+        clean = _strip_tags(text)
+        words = _extract_words(clean)
+        novelty = len(words - project.known_words)
+        score = project.ranker.score_sentence(text, project.known_words)
+
+        perp_str = "N/A"
+        if project.ranker._use_perplexity and project.ranker._klm_morph:
+            tokenized = _tokenize_morph(clean, project.ranker._morfessor)
+            perp_val = project.ranker._klm_morph.perplexity(tokenized)
+            perp_str = f"{perp_val:.2f}"
+
+        logger.info(
+            f"[{project.name}] scoring idx={s['index']} "
+            f"novelty={novelty} perp={perp_str} score={score:.4f}"
+        )
+        candidates.append((s["index"], score))
     candidates.sort(key=lambda x: -x[1])
     return candidates
 
