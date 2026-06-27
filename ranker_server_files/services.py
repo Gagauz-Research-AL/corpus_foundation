@@ -277,31 +277,24 @@ def rebuild_novelty_cache(project):
         clean = _strip_tags(text)
         try:
             score = project.ranker.score_sentence(text, project.known_words)
+
+            perp_str = "N/A"
+            if project.ranker._use_perplexity and project.ranker._klm_morph:
+                tokenized = _tokenize_morph(clean, project.ranker._morfessor)
+                perp_val = project.ranker._klm_morph.perplexity(tokenized)
+                perp_str = f"{perp_val:.2f}"
+
+            logger.info(
+                f"[{project.name}] scoring idx={idx} "
+                f"novelty={novelty} perp={perp_str} score={score:.4f}"
+            )
+            result.append((idx, score))
         except Exception as e:
             logger.warning(
                 f"[{project.name}] scoring failed idx={idx}: {e}\n"
                 f"sentence={text}"
             )
             continue
-
-        perp_str = "N/A"
-        if project.ranker._use_perplexity and project.ranker._klm_morph:
-            tokenized = _tokenize_morph(clean, project.ranker._morfessor)
-            try:
-                perp_val = project.ranker._klm_morph.perplexity(tokenized)
-                perp_str = f"{perp_val:.2f}"
-            except OverflowError:
-                logger.warning(f"[{project.name}] Perplexity overflow for sentence idx={idx}")
-                perp_str = "Overflow"
-            except Exception as e:
-                logger.warning(f"[{project.name}] Perplexity error for sentence idx={idx}: {e}")
-                perp_str = "Error"
-
-        logger.info(
-            f"[{project.name}] scoring idx={idx} "
-            f"novelty={novelty} perp={perp_str} score={score:.4f}"
-        )
-        result.append((idx, score))
     result.sort(key=lambda x: -x[1])
     return result
 
