@@ -8,7 +8,6 @@ from flask import request, jsonify
 from label_studio_sdk import LabelStudio
 
 from tagger_files.sentence_ranker import SentenceRanker, _extract_words, _strip_tags, _tokenize_morph
-from dehyphenise_util import dehyphenise_v2, _HYPHEN_CANDIDATE_RE
 
 
 RANKER_PROJECTS_DIR = os.environ.get("RANKER_PROJECTS_DIR", "ranker_projects")
@@ -78,14 +77,6 @@ class LabelStudioClient:
         for idx, _ in batch:
             s = project._sentences[idx]
             raw_text = s["text"]
-            if project.known_words and _HYPHEN_CANDIDATE_RE.search(raw_text):
-                known_lower = {w.lower() for w in project.known_words}
-                dehyphenised = dehyphenise_v2(raw_text, project.known_words, known_lower, "known-auto-")
-                if len(dehyphenised["text"]) != len(raw_text):
-                    logger.info(
-                        f"[{project.name}] Dehyphenated: {raw_text[:80]} \u2192 {dehyphenised['text'][:80]}"
-                    )
-                raw_text = dehyphenised["text"]
             score = project.ranker.score_sentence(raw_text, project.known_words)
             ls_tasks.append({
                 'data': {
@@ -273,25 +264,46 @@ def rebuild_novelty_cache(project):
     for s in project._sentences:
         if s["index"] in project._dispatched_indices:
             continue
+        words = _extract_words(_strip_tags(s["text"]))
+        novelty = len(words - project.known_words)
+        candidates.append((s["index"], novelty))
+    candidates.sort(key=lambda x: -x[1])
+    candidates = candidates[:200]
+
+    result = []
+    for idx, novelty in candidates:
+        s = project._sentences[idx]
         text = s["text"]
         clean = _strip_tags(text)
-        words = _extract_words(clean)
-        novelty = len(words - project.known_words)
-        score = project.ranker.score_sentence(text, project.known_words)
+        try:
+            score = project.ranker.score_sentence(text, project.known_words)
+        except Exception as e:
+            logger.warning(
+                f"[{project.name}] scoring failed idx={idx}: {e}\n"
+                f"sentence={text}"
+            )
+            continue
 
         perp_str = "N/A"
         if project.ranker._use_perplexity and project.ranker._klm_morph:
             tokenized = _tokenize_morph(clean, project.ranker._morfessor)
-            perp_val = project.ranker._klm_morph.perplexity(tokenized)
-            perp_str = f"{perp_val:.2f}"
+            try:
+                perp_val = project.ranker._klm_morph.perplexity(tokenized)
+                perp_str = f"{perp_val:.2f}"
+            except OverflowError:
+                logger.warning(f"[{project.name}] Perplexity overflow for sentence idx={idx}")
+                perp_str = "Overflow"
+            except Exception as e:
+                logger.warning(f"[{project.name}] Perplexity error for sentence idx={idx}: {e}")
+                perp_str = "Error"
 
         logger.info(
-            f"[{project.name}] scoring idx={s['index']} "
+            f"[{project.name}] scoring idx={idx} "
             f"novelty={novelty} perp={perp_str} score={score:.4f}"
         )
-        candidates.append((s["index"], score))
-    candidates.sort(key=lambda x: -x[1])
-    return candidates
+        result.append((idx, score))
+    result.sort(key=lambda x: -x[1])
+    return result
 
 
 label_studio = LabelStudioClient()
@@ -439,13 +451,6 @@ def handle_push(project_name):
     sentence_index, _ = candidates[0]
     sentence = project._sentences[sentence_index]
     raw_text = sentence["text"]
-    if project.known_words and _HYPHEN_CANDIDATE_RE.search(raw_text):
-        known_lower = {w.lower() for w in project.known_words}
-        dehyphenised = dehyphenise_v2(raw_text, project.known_words, known_lower, "known-auto-")
-        if len(dehyphenised["text"]) != len(raw_text):
-            logger.info(f"[{project_name}] /push dehyphenated: {raw_text[:80]} \u2192 {dehyphenised['text'][:80]}")
-        raw_text = dehyphenised["text"]
-
     score = project.ranker.score_sentence(raw_text, project.known_words)
     task_data = {
         'data': {

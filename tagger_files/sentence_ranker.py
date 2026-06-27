@@ -134,7 +134,7 @@ class SentenceRanker:
             tokenized = _tokenize_morph(clean, self._morfessor)
             perp = self._klm_morph.perplexity(tokenized)
             return (0.7 * math.log(max(perp, 1.0)) + 0.3 * novelty) / 100.0
-        return novelty
+        return 1.0 / (1.0 + novelty)
 
     def _train_morfessor(self, train_file):
         words = []
