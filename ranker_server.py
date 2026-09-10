@@ -5,7 +5,7 @@ from flask import Flask, jsonify, request
 
 from ranker_server_files.services import (
     handle_setup, handle_webhook,
-    handle_push,
+    handle_push, handle_predict,
     LabelStudioClient, RANKER_PROJECTS_DIR, LABEL_STUDIO_URL, LABEL_STUDIO_API_KEY,
 )
 
@@ -46,6 +46,16 @@ def webhook_named(project_name):
 @app.route('/<project_name>/push', methods=['POST'])
 def push_named(project_name):
     return handle_push(project_name)
+
+
+@app.route('/predict', methods=['POST'])
+def predict_default():
+    return handle_predict("Default")
+
+
+@app.route('/<project_name>/predict', methods=['POST'])
+def predict_named(project_name):
+    return handle_predict(project_name)
 
 
 @app.route('/debug/<int:project_id>', methods=['GET'])

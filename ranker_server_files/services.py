@@ -1,19 +1,18 @@
-import json
 import logging
 import os
-import re
 from datetime import datetime
 
 from flask import request, jsonify
 from label_studio_sdk import LabelStudio
 
-from tagger_files.sentence_ranker import SentenceRanker, _extract_words, _strip_tags, _tokenize_morph
+from ranker_server_files.services_logic_impl import (
+    project_registry, _get_next_batch, _start_background_rebuild,
+    _strip_tags, _extract_words, DEFAULT_BATCH_SIZE, RANKER_PROJECTS_DIR,
+)
 
 
-RANKER_PROJECTS_DIR = os.environ.get("RANKER_PROJECTS_DIR", "ranker_projects")
 LABEL_STUDIO_URL = os.environ.get("LABEL_STUDIO_URL", "http://localhost:8080")
 LABEL_STUDIO_API_KEY = os.environ.get("LABEL_STUDIO_API_KEY", "")
-DEFAULT_BATCH_SIZE = 5
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -34,75 +33,6 @@ class LabelStudioClient:
             )
         return cls._instance
 
-    def sync(self, project):
-        """was sync_dispatched(project)"""
-        ls_id = project.config.get("ls_project_id")
-        if not ls_id:
-            logger.info(f"[{project.name}] sync: no LS project ID, skipping")
-            return
-        project._dispatched_indices.clear()
-        try:
-            logger.info(f"[{project.name}] sync: fetching tasks for LS project {ls_id}")
-            tasks_data = list(self.instance().tasks.list(project=int(ls_id)))
-            logger.info(f"[{project.name}] sync: {len(tasks_data)} existing tasks in LS")
-            before = len(project._dispatched_indices)
-            for task in tasks_data:
-                td = task.data
-                fn = str(td.get("file_name", ""))
-                pn = str(td.get("page_nr", ""))
-                si = str(td.get("sentence_index", ""))
-                for s in project._sentences:
-                    if str(s["file_name"]) == fn and str(s["page_nr"]) == pn and str(s["sentence_index"]) == si:
-                        project._dispatched_indices.add(s["index"])
-                        break
-            new_matched = len(project._dispatched_indices) - before
-            logger.info(f"[{project.name}] sync: matched {new_matched} new tasks (total dispatched: {len(project._dispatched_indices)})")
-        except Exception as e:
-            logger.info(f"[{project.name}] sync: request failed: {e}")
-
-    def dispatch(self, project):
-        """was dispatch_batch(project)"""
-        ls_id = project.config.get("ls_project_id")
-        if not ls_id:
-            logger.info(f"[{project.name}] dispatch: no LS project ID, skipping")
-            return
-        batch_size = max(1, project.config.get("batch_size", DEFAULT_BATCH_SIZE))
-        candidates = rebuild_novelty_cache(project)
-        logger.info(f"[{project.name}] dispatch: {len(candidates)} candidates, {len(project._dispatched_indices)} already dispatched, batch_size={batch_size}")
-        if not candidates:
-            logger.info(f"[{project.name}] dispatch: no candidates (total sentences: {len(project._sentences)})")
-            return
-        batch = candidates[:batch_size]
-        ls_tasks = []
-        for idx, _ in batch:
-            s = project._sentences[idx]
-            raw_text = s["text"]
-            score = project.ranker.score_sentence(raw_text, project.known_words)
-            ls_tasks.append({
-                'data': {
-                    'original': HtmlFormatter._tags_to_html(raw_text),
-                    'raw_text': raw_text,
-                    'file_name': s["file_name"],
-                    'page_nr': s["page_nr"],
-                    'sentence_index': s["sentence_index"],
-                    'total_sentences': s["total"],
-                    'file_line': f'{s["file_name"]} | page {s["page_nr"] + 1}',
-                    'page_line': f'sentence {s["sentence_index"]}/{s["total"]} ({(s["sentence_index"] / s["total"]) * 100:.0f}%)',
-                },
-                'predictions': [{
-                    'result': [{'from_name': 'status', 'to_name': 'original', 'type': 'choices', 'value': {'choices': ['Accepted']}}],
-                    'score': score,
-                    'model_version': 'ranker_v1',
-                }],
-            })
-            project._dispatched_indices.add(idx)
-        try:
-            logger.info(f"[{project.name}] dispatch: importing {len(ls_tasks)} tasks to LS project {ls_id}")
-            self.instance().projects.import_tasks(id=int(ls_id), request=ls_tasks)
-            logger.info(f"[{project.name}] Dispatched {len(ls_tasks)} tasks")
-        except Exception as e:
-            logger.info(f"[{project.name}] Failed to dispatch batch: {e}")
-
     def resolve_user(self, user_id):
         if user_id in self._user_cache:
             return self._user_cache[user_id]
@@ -118,7 +48,6 @@ class LabelStudioClient:
 
     @staticmethod
     def extract_project_id(data):
-        """was extract_ls_project_id(data)"""
         proj = data.get("project", {})
         if isinstance(proj, dict):
             return proj.get("id")
@@ -130,177 +59,80 @@ class LabelStudioClient:
         return None
 
 
-class ProjectRegistry:
-    def __init__(self):
-        self._projects = {}
-
-    def load_or_create(self, name):
-        if name in self._projects:
-            return self._projects[name]
-
-        project = ProjectState(name)
-        project.config = self._load_config(name)
-
-        # Load import.json for task list
-        with open(project.import_path) as f:
-            tasks = json.load(f)
-        logger.info(f"[{name}] Loading import.json: {len(tasks)} tasks found")
-        skipped = 0
-        for i, task in enumerate(tasks):
-            td = task.get("data", {})
-            raw = td.get("raw_text", "")
-            if not raw.strip():
-                skipped += 1
-                continue
-            project._sentences.append({
-                "index": len(project._sentences),
-                "text": raw,
-                "file_name": td.get("file_name", ""),
-                "page_nr": td.get("page_nr", 0),
-                "sentence_index": td.get("sentence_index", i + 1),
-                "total": td.get("total_sentences", 1),
-            })
-        if skipped:
-            logger.info(f"[{name}] Skipped {skipped} empty tasks from import.json")
-        logger.info(f"[{name}] Built {len(project._sentences)} sentences from import.json")
-
-        # Create SentenceRanker
-        project.ranker = SentenceRanker(
-            corpus_path=None,
-            limit_first_file=False,
-            retrain_every=project.config.get("batch_size", DEFAULT_BATCH_SIZE),
-            models_dir=project.models_dir,
-        )
-
-        # Load manual tagged data (upsert)
-        project.tagged_data, known, old_texts = self._load_manual_tagged(project)
-        project.known_words.update(known)
-        project.ranker._tagged_texts = [_strip_tags(t) for t in old_texts]
-
-        self._projects[name] = project
-        return project
-
-    @staticmethod
-    def _load_config(name):
-        path = os.path.join(RANKER_PROJECTS_DIR, name, "config.json")
-        if os.path.exists(path):
-            with open(path, 'r') as f:
-                return json.load(f)
-        return {"ls_project_id": None, "batch_size": DEFAULT_BATCH_SIZE, "created_at": ""}
-
-    @staticmethod
-    def _save_config(project):
-        os.makedirs(project.base, exist_ok=True)
-        with open(project.config_path, 'w') as f:
-            json.dump(project.config, f, indent=2)
-
-    @staticmethod
-    def _load_manual_tagged(project):
-        if not os.path.exists(project.manual_path):
-            return [], set(), []
-        with open(project.manual_path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-        known = set()
-        old_texts = []
-        for entry in data:
-            if entry.get("tagged"):
-                known.update(_extract_words(entry["tagged"]))
-                old_texts.append(entry["tagged"])
-        return data, known, old_texts
-
-    @staticmethod
-    def _save_manual_tagged(project):
-        os.makedirs(project.base, exist_ok=True)
-        with open(project.manual_path, 'w', encoding='utf-8') as f:
-            json.dump(project.tagged_data, f, ensure_ascii=False, indent=2)
-
-
-class ProjectState:
-    def __init__(self, name):
-        self.name = name
-        self.base = os.path.join(RANKER_PROJECTS_DIR, name)
-        self.config_path = os.path.join(self.base, "config.json")
-        self.import_path = os.path.join(self.base, "import.json")
-        self.manual_path = os.path.join(self.base, "manual_tagged_corpus.json")
-        self.models_dir = os.path.join(self.base, "models")
-
-        self.config = {"ls_project_id": None, "batch_size": DEFAULT_BATCH_SIZE, "created_at": ""}
-        self.ranker = None
-        self.known_words = set()
-        self.tagged_data = []
-        self.annotated_ids = set()
-        self._sentences = []
-        self._dispatched_indices = set()
-
-
-class HtmlFormatter:
-    _TAG_TO_HTML_RE = re.compile(r'<([a-zA-Z0-9\-_]+)>|</([a-zA-Z0-9\-_]+)>')
-    _TAG_STYLES = {
-        'candidate': 'background:#fff3cd',
-        'left': 'color:#0390fc;font-weight:bold',
-        'right': 'color:#0390fc;font-weight:bold',
-        'romanism': 'color:#dc3545;font-weight:bold',
-        'hyphenated': 'background:#fff3cd',
-        'unknown': 'color:#6f42c1;font-weight:bold',
-        'known-auto-match_exact_case': 'color:#17a2b8',
-        'known-auto-match_lower_case': 'color:#17a2b8',
-        'known-word-bank_exact_case': 'color:#28a745',
-        'known-word-bank_lower_case': 'color:#28a745',
-    }
-
-    @classmethod
-    def _tags_to_html(cls, text):
-        def replacer(m):
-            if m.group(1):
-                style = cls._TAG_STYLES.get(m.group(1), '')
-                return f'<span style="{style}">' if style else '<span>'
-            return '</span>'
-        return cls._TAG_TO_HTML_RE.sub(replacer, text)
-
-
-
-def rebuild_novelty_cache(project):
-    candidates = []
-    for s in project._sentences:
-        if s["index"] in project._dispatched_indices:
-            continue
-        words = _extract_words(_strip_tags(s["text"]))
-        novelty = len(words - project.known_words)
-        candidates.append((s["index"], novelty))
-    candidates.sort(key=lambda x: -x[1])
-    candidates = candidates[:200]
-
-    result = []
-    for idx, novelty in candidates:
-        s = project._sentences[idx]
-        text = s["text"]
-        clean = _strip_tags(text)
-        try:
-            score = project.ranker.score_sentence(text, project.known_words)
-
-            perp_str = "N/A"
-            if project.ranker._use_perplexity and project.ranker._klm_morph:
-                tokenized = _tokenize_morph(clean, project.ranker._morfessor)
-                perp_val = project.ranker._klm_morph.perplexity(tokenized)
-                perp_str = f"{perp_val:.2f}"
-
-            logger.info(
-                f"[{project.name}] scoring idx={idx} "
-                f"novelty={novelty} perp={perp_str} score={score:.4f}"
-            )
-            result.append((idx, score))
-        except Exception as e:
-            logger.warning(
-                f"[{project.name}] scoring failed idx={idx}: {e}\n"
-                f"sentence={text}"
-            )
-            continue
-    result.sort(key=lambda x: -x[1])
-    return result
-
-
 label_studio = LabelStudioClient()
-project_registry = ProjectRegistry()
+
+
+def _sync_dispatched(project):
+    ls_id = project.config.get("ls_project_id")
+    if not ls_id:
+        logger.info(f"[{project.name}] sync: no LS project ID, skipping")
+        return
+    project._dispatched_indices.clear()
+    try:
+        logger.info(f"[{project.name}] sync: fetching tasks for LS project {ls_id}")
+        tasks_data = list(label_studio.instance().tasks.list(project=int(ls_id)))
+        logger.info(f"[{project.name}] sync: {len(tasks_data)} existing tasks in LS")
+        before = len(project._dispatched_indices)
+        for task in tasks_data:
+            td = task.data
+            fn = str(td.get("file_name", ""))
+            pn = str(td.get("page_nr", ""))
+            si = str(td.get("sentence_index", ""))
+            for s in project._sentences:
+                if str(s["file_name"]) == fn and str(s["page_nr"]) == pn and str(s["sentence_index"]) == si:
+                    project._dispatched_indices.add(s["index"])
+                    break
+        new_matched = len(project._dispatched_indices) - before
+        logger.info(f"[{project.name}] sync: matched {new_matched} new tasks (total dispatched: {len(project._dispatched_indices)})")
+    except Exception as e:
+        logger.info(f"[{project.name}] sync: request failed: {e}")
+
+
+def _build_ls_tasks(project, batch):
+    ls_tasks = []
+    for entry in batch:
+        s = project._sentences[entry["idx"]]
+        raw_text = _strip_tags(s["text"])
+        ls_tasks.append({
+            'data': {
+                'original': raw_text,
+                'raw_text': raw_text,
+                'file_name': s["file_name"],
+                'page_nr': s["page_nr"],
+                'sentence_index': s["sentence_index"],
+                'total_sentences': s["total"],
+                'file_line': f'{s["file_name"]} | page {s["page_nr"] + 1}',
+                'page_line': f'sentence {s["sentence_index"]}/{s["total"]} ({(s["sentence_index"] / s["total"]) * 100:.0f}%)',
+            },
+            'predictions': [{
+                'result': [{'from_name': 'status', 'to_name': 'original', 'type': 'choices', 'value': {'choices': ['Accepted']}}],
+                'score': entry["score"],
+                'model_version': 'ranker_v1',
+            }],
+        })
+    return ls_tasks
+
+
+def _dispatch_batch(project):
+    ls_id = project.config.get("ls_project_id")
+    if not ls_id:
+        logger.info(f"[{project.name}] dispatch: no LS project ID, skipping")
+        return
+    batch_size = max(1, project.config.get("batch_size", DEFAULT_BATCH_SIZE))
+    batch = _get_next_batch(project, batch_size)
+    logger.info(f"[{project.name}] dispatch: {len(batch)} candidates, batch_size={batch_size}")
+    if not batch:
+        logger.info(f"[{project.name}] dispatch: no candidates (total sentences: {len(project._sentences)})")
+        return
+    ls_tasks = _build_ls_tasks(project, batch)
+    try:
+        logger.info(f"[{project.name}] dispatch: importing {len(ls_tasks)} tasks to LS project {ls_id}")
+        label_studio.instance().projects.import_tasks(id=int(ls_id), request=ls_tasks)
+        for entry in batch:
+            project._dispatched_indices.add(entry["idx"])
+        logger.info(f"[{project.name}] Dispatched {len(ls_tasks)} tasks")
+    except Exception as e:
+        logger.info(f"[{project.name}] Failed to dispatch batch: {e}")
 
 
 def handle_setup(project_name):
@@ -316,7 +148,7 @@ def handle_setup(project_name):
             batch_size_arg = None
     if batch_size_arg is not None:
         project.config["batch_size"] = batch_size_arg
-        ProjectRegistry._save_config(project)
+        project_registry._save_config(project)
         logger.info(f"[{project_name}] Batch size set to {batch_size_arg}")
         return jsonify({"ok": True})
 
@@ -326,14 +158,14 @@ def handle_setup(project_name):
         project.config["ls_project_id"] = ls_id
         if not project.config.get("created_at"):
             project.config["created_at"] = datetime.utcnow().isoformat()
-        ProjectRegistry._save_config(project)
+        project_registry._save_config(project)
         logger.info(f"[{project_name}] LS project ID extracted: {ls_id}")
     else:
         logger.info(f"[{project_name}] WARNING: could not extract LS project ID from request body")
 
-    label_studio.sync(project)
+    _sync_dispatched(project)
     if len(project._dispatched_indices) == 0:
-        label_studio.dispatch(project)
+        _dispatch_batch(project)
     return jsonify({"model_version": "ranker_v1"})
 
 
@@ -346,7 +178,7 @@ def handle_webhook(project_name):
         project.config["ls_project_id"] = project_info["id"]
     elif isinstance(project_info, str) and "." in project_info:
         project.config["ls_project_id"] = project_info.split(".")[0]
-    ProjectRegistry._save_config(project)
+    project_registry._save_config(project)
 
     annotation = data.get("annotation", {})
     completed_by = annotation.get("completed_by")
@@ -394,7 +226,7 @@ def handle_webhook(project_name):
                 "rejected": True,
                 "author": author,
             })
-            ProjectRegistry._save_manual_tagged(project)
+            project_registry._save_manual_tagged(project)
 
         elif curated_text:
             project.tagged_data.append({
@@ -403,13 +235,14 @@ def handle_webhook(project_name):
                 "rejected": False,
                 "author": author,
             })
-            ProjectRegistry._save_manual_tagged(project)
+            project_registry._save_manual_tagged(project)
             project.known_words.update(_extract_words(curated_text))
-            project.ranker.add_tagged(curated_text)
+            project.ranker._tagged_texts.append(_strip_tags(curated_text))
 
             if len(project.tagged_data) % project.config.get("batch_size", DEFAULT_BATCH_SIZE) == 0:
-                label_studio.sync(project)
-                label_studio.dispatch(project)
+                _sync_dispatched(project)
+                _dispatch_batch(project)
+                _start_background_rebuild(project)
 
     elif action == "START_TRAINING":
         logger.info(f"[{project_name}] START_TRAINING received")
@@ -436,18 +269,17 @@ def handle_push(project_name):
     if not ls_id:
         return jsonify({"result": "error", "message": "No LS project ID configured"}), 400
 
-    label_studio.sync(project)
-    candidates = rebuild_novelty_cache(project)
-    if not candidates:
+    _sync_dispatched(project)
+    batch = _get_next_batch(project, 1)
+    if not batch:
         return jsonify({"result": "ok", "message": "No undispatched sentences remaining"})
 
-    sentence_index, _ = candidates[0]
-    sentence = project._sentences[sentence_index]
-    raw_text = sentence["text"]
-    score = project.ranker.score_sentence(raw_text, project.known_words)
+    entry = batch[0]
+    sentence = project._sentences[entry["idx"]]
+    raw_text = _strip_tags(sentence["text"])
     task_data = {
         'data': {
-            'original': HtmlFormatter._tags_to_html(raw_text),
+            'original': raw_text,
             'raw_text': raw_text,
             'file_name': sentence["file_name"],
             'page_nr': sentence["page_nr"],
@@ -458,15 +290,15 @@ def handle_push(project_name):
         },
         'predictions': [{
             'result': [{'from_name': 'status', 'to_name': 'original', 'type': 'choices', 'value': {'choices': ['Accepted']}}],
-            'score': score,
+            'score': entry["score"],
             'model_version': 'ranker_v1',
         }],
     }
 
     try:
         label_studio.instance().projects.import_tasks(id=int(ls_id), request=[task_data])
-        project._dispatched_indices.add(sentence_index)
-        logger.info(f"[{project_name}] /push dispatched sentence {sentence_index}")
+        project._dispatched_indices.add(entry["idx"])
+        logger.info(f"[{project_name}] /push dispatched sentence {entry['idx']}")
     except Exception as error:
         logger.info(f"[{project_name}] /push failed: {error}")
         return jsonify({"result": "error", "message": str(error)}), 500
@@ -474,6 +306,23 @@ def handle_push(project_name):
     return jsonify({
         "result": "ok",
         "message": "Pushed 1 sentence",
-        "index": sentence_index,
+        "index": entry["idx"],
         "raw_text": raw_text[:120],
     })
+
+
+def handle_predict(project_name):
+    project = project_registry.load_or_create(project_name)
+    results = []
+    for task in request.get_json(force=True).get("tasks", []):
+        raw_text = task.get("data", {}).get("raw_text", "")
+        score = project.ranker.score_sentence(raw_text, project.known_words)
+        results.append({
+            "result": [{
+                "from_name": "status", "to_name": "original",
+                "type": "choices", "value": {"choices": ["Accepted"]},
+            }],
+            "score": score,
+            "model_version": "ranker_v1",
+        })
+    return jsonify({"results": results})

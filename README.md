@@ -43,6 +43,7 @@ This is a **4-stage pipeline**:
 | `ranker_server.py` | Stage 5: Flask ML backend server for Label Studio (port 9090) |
 | `label_studio_golden_corpus_config.txt` | Stage 5: Label Studio labeling interface config (paste into project settings) |
 | `manual_tagged_corpus.json` | Stage 5: persisted human-curated sentences (shared by CLI tagger + server) |
+| `problems.txt` | Stage 5: sentences that caused scoring errors (auto-generated at runtime) |
 | `Dockerfile.ranker` | Stage 5: Docker build for the ML backend server |
 
 ---
@@ -316,16 +317,15 @@ Label Studio labeling configuration. Paste this into **Settings → Labeling Int
     <Text name="file_line" value="$file_line"/>
     <Text name="page_line" value="$page_line"/>
   </View>
-  <Choices name="status" toName="original" choice="single">
-    <Choice value="Accepted"/>
+  <Choices name="status" toName="original" choice="single" required="false">
     <Choice value="Rejected"/>
   </Choices>
 </View>
 ```
 
-- **Left pane:** Original text with colored inline spans
-- **Right pane:** Editable text area pre-filled with raw XML-tagged text
-- **Choices:** Accept or Reject each sentence
+- **Left pane:** Original text
+- **Right pane:** Editable text area pre-filled with clean text
+- **Choices:** Reject (optional)
 - **Metadata bar:** File name, page number, sentence progress
 
 #### Label Studio Workflow
@@ -343,7 +343,9 @@ python3 labelstudio_export.py
 
 ### ML Backend Server (`ranker_server.py`)
 
-Flask server implementing the Label Studio Machine Learning backend. Provides real-time scoring for task sorting and incremental model retraining:
+Flask server implementing the Label Studio Machine Learning backend. Provides real-time scoring for task sorting and incremental model retraining.
+
+**Sentence re-ranking (2-pass):** On each dispatch, undispatched sentences are first sorted by novelty count (unseen words), then the top 2000 are re-scored with the full `score_sentence()` formula (30% novelty ratio + 70% normalized KenLM perplexity) and dispatched in score-descending order. Per-sentence scoring breakdowns are logged. If a sentence causes a scoring error (e.g., KenLM numerical overflow), it's logged to `problems.txt` and skipped — the server continues.
 
 ```bash
 python3 ranker_server.py
@@ -358,15 +360,17 @@ python3 ranker_server.py
 | `/setup` | POST | Load project, sync with Label Studio (mark already-dispatched tasks) |
 | `/webhook` | POST | Receive LS annotations, persist, trigger retraining, dispatch next batch |
 | `/push` | POST | Manually dispatch one sentence with prediction score (for stuck scenarios) |
+| `/predict` | POST | Return prediction scores for a batch of tasks (LS ML backend) |
+| `/debug/<int:project_id>` | GET | Debug endpoint to test LS SDK connectivity and task CRUD |
 
 **Configuration via environment variables:**
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CORPUS_PATH` | `deromanised_corpus.json` | Input corpus file |
-| `MANUAL_TAGGED_PATH` | `manual_tagged_corpus.json` | Persistent annotation state |
 | `LABEL_STUDIO_URL` | `http://localhost:8080` | Label Studio instance URL |
+| `LABEL_STUDIO_API_KEY` | `""` | Label Studio API key for SDK authentication |
 | `RANKER_PORT` | `9090` | Server listen port |
+| `RANKER_PROJECTS_DIR` | `ranker_projects` | Directory containing per-project config and data |
 
 **Setup in Label Studio:**
 - Settings → Machine Learning → Add Model → `http://localhost:9090`
@@ -398,7 +402,7 @@ docker run -d \
 
 Container contents:
 - Python 3.11-slim base with kenlm, sentencepiece, morfessor, Flask
-- `ranker_server.py`, `deromanised_corpus.json`, `tagger_files/` (sentence_ranker.py + models), `lm_validator/`
+- `ranker_server.py`, `ranker_server_files/`, `tagger_files/` (sentence_ranker.py + models), `lm_validator/`
 - Mount `/workspace/data` as a volume to persist `manual_tagged_corpus.json`
 - Communicates with Label Studio via `LABEL_STUDIO_URL`
 
@@ -604,6 +608,7 @@ Conventions used throughout this project:
 - **Variables**: self-descriptive names. Avoid cryptic abbreviations — use `label_studio_client` over `ls_client`, `project_name` over `pn`
 - **Globals and env vars**: `ALL_CAPS` — `RANKER_PROJECTS_DIR`, `LABEL_STUDIO_API_KEY`
 - **Imports**: stdlib first, then third-party, then local
+- **No bare tuples for data**: use dicts with named keys instead of bare tuples for all structured data (e.g. `{"idx": i, "score": s}` over `(i, s)`)
 
 ## Common Pitfalls
 
