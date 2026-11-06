@@ -6,11 +6,12 @@ import time
 RANKER_TEST_DIR = "/tmp/ranker_test"
 os.environ["RANKER_PROJECTS_DIR"] = RANKER_TEST_DIR
 
-from ranker_server_files.services_logic_impl import (
-    project_registry, _get_next_batch, _start_background_rebuild,
-    _load_crashing, _save_crashing, _strip_tags, _extract_words,
-    ProjectRegistry,
+from ranker_server_files.background import (
+    load_crashing, save_crashing, start_background_rebuild,
 )
+from ranker_server_files.dispatch import get_next_batch
+from ranker_server_files.project import ProjectRegistry, project_registry
+from tagger_files.utils import extract_words, strip_tags
 
 SOURCE_IMPORT = "labelstudio_import.json"
 
@@ -44,6 +45,8 @@ def _wait_for_rebuild(project, interval=0.5, timeout=600):
 def main():
     print("=" * 60)
     print("  ranker_server_test — pre-emptive logic test")
+    print("  Exercises server logic without Flask/Label Studio: batch")
+    print("  selection, accept->retrain->rerank, crash persistence.")
     print(f"  Sandbox: {RANKER_TEST_DIR}")
     print("=" * 60)
 
@@ -57,7 +60,7 @@ def main():
     print(f"    ✓ Project loaded: {total} sentences")
 
     print(f"\n[2] Initial batch (novelty fallback, no cache)...")
-    batch = _get_next_batch(project, 3)
+    batch = get_next_batch(project, 3)
     assert len(batch) == 3
     print(f"    ✓ Top-3 scores: "
           f"{batch[0]['score']:.4f}, {batch[1]['score']:.4f}, {batch[2]['score']:.4f}")
@@ -69,11 +72,11 @@ def main():
         print(f"  Round {round_nr}")
         print(f"{'='*60}")
 
-        batch = _get_next_batch(project, BATCH_PER_ROUND)
+        batch = get_next_batch(project, BATCH_PER_ROUND)
         assert len(batch) == BATCH_PER_ROUND
 
         top = batch[0]
-        top_text = _strip_tags(project._sentences[top["idx"]]["text"])
+        top_text = strip_tags(project._sentences[top["idx"]]["text"])
         snapshots.append({
             "round": round_nr,
             "idx": top["idx"],
@@ -84,7 +87,7 @@ def main():
         print(f"  Top: idx={top['idx']}, score={top['score']:.4f}")
         print(f"  Text: {top_text[:80]}...")
 
-        project.known_words.update(_extract_words(top_text))
+        project.known_words.update(extract_words(top_text))
         project.ranker._tagged_texts.append(top_text)
         project.tagged_data.append({
             "before": top_text,
@@ -96,7 +99,7 @@ def main():
         project._dispatched_indices.add(top["idx"])
 
         print(f"  Triggering background rebuild (train + rerank all)...")
-        _start_background_rebuild(project)
+        start_background_rebuild(project)
         _wait_for_rebuild(project)
         assert not project._rebuilding
 
@@ -128,7 +131,7 @@ def main():
     print(f"\n{'='*60}")
     print(f"  Full dataset timing pass (scoring all remaining)")
     print(f"{'='*60}")
-    _start_background_rebuild(project)
+    start_background_rebuild(project)
     _wait_for_rebuild(project)
 
     print(f"\n[3] Crashing file roundtrip...")
@@ -137,19 +140,19 @@ def main():
          "sentence_index": 1, "total": 1, "error": "test error",
          "added": "2026-07-29T10:00:00"},
     ]
-    _save_crashing(project, entries)
-    loaded = _load_crashing(project)
+    save_crashing(project, entries)
+    loaded = load_crashing(project)
     assert len(loaded) == 1
     assert loaded[0]["error"] == "test error"
-    _save_crashing(project, [])
-    assert len(_load_crashing(project)) == 0
+    save_crashing(project, [])
+    assert len(load_crashing(project)) == 0
     print(f"    ✓ Crashing file cleared")
 
     print(f"\n[4] Double-rebuild guard...")
     assert not project._rebuilding
-    _start_background_rebuild(project)
+    start_background_rebuild(project)
     assert project._rebuilding
-    _start_background_rebuild(project)
+    start_background_rebuild(project)
     print(f"    ✓ Guard works (_rebuilding={project._rebuilding})")
     _wait_for_rebuild(project)
     assert not project._rebuilding

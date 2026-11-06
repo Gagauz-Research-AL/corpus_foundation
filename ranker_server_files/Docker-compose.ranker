@@ -1,29 +1,30 @@
 version: '3.8'
 
 services:
-  label-studio:
-    image: heartexlabs/label-studio:latest
-    container_name: label-studio
-    ports:
-      - "8080:8080"
-    volumes:
-      - label_studio_data:/label-studio/data
-    networks:
-      - gagauz-net
+  #label-studio:
+  #  image: heartexlabs/label-studio:latest
+  #  container_name: label-studio
+  #  ports:
+  #    - "8080:8080"
+  #  volumes:
+  #    - label_studio_data:/label-studio/data
+  #  networks:
+  #    - gagauz-net
 
   ranker-server:
-    image: mypersonaldockeracc/gagauz-volunteer-research-gagauz-ranker:0.2-alpha
+    #image: mypersonaldockeracc/gagauz-volunteer-research-gagauz-ranker:0.2-alpha
+    image: gagauz-ranker:latest
     container_name: gagauz-ranker-integrated
     ports:
       - "9090:9090"
     volumes:
-      - ./ranker_projects:/workspace/ranker_projects
+      - ranker_projects:/workspace/ranker_projects
     environment:
       # This overrides the Dockerfile default and uses the value from your .env file
       - LABEL_STUDIO_API_KEY=${LABEL_STUDIO_API_KEY}
-      - LABEL_STUDIO_URL=http://label-studio:8080
-    depends_on:
-      - label-studio
+      - LABEL_STUDIO_URL=http://host.docker.internal:8080
+    #depends_on:
+    #  - label-studio
     networks:
       - gagauz-net
 
@@ -32,4 +33,5 @@ networks:
     driver: bridge
 
 volumes:
-  label_studio_data:
+  #label_studio_data:
+  ranker_projects:

@@ -1,15 +1,11 @@
 import json
 import logging
 import os
-import threading
-import time
-from datetime import datetime
 
-from tagger_files.sentence_ranker import SentenceRanker, _extract_words, _strip_tags
+from tagger_files.sentence_ranker import SentenceRanker
+from tagger_files.utils import extract_words, strip_tags
 
-
-RANKER_PROJECTS_DIR = os.environ.get("RANKER_PROJECTS_DIR", "ranker_projects")
-DEFAULT_BATCH_SIZE = 5
+from ranker_server_files.config import DEFAULT_BATCH_SIZE, RANKER_PROJECTS_DIR
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -80,7 +76,7 @@ class ProjectRegistry:
 
         project.tagged_data, known, old_texts = self._load_manual_tagged(project)
         project.known_words.update(known)
-        project.ranker._tagged_texts = [_strip_tags(t) for t in old_texts]
+        project.ranker._tagged_texts = [strip_tags(t) for t in old_texts]
 
         self._projects[name] = project
         return project
@@ -109,7 +105,7 @@ class ProjectRegistry:
         old_texts = []
         for entry in data:
             if entry.get("tagged"):
-                known.update(_extract_words(entry["tagged"]))
+                known.update(extract_words(entry["tagged"]))
                 old_texts.append(entry["tagged"])
         return data, known, old_texts
 
@@ -118,97 +114,6 @@ class ProjectRegistry:
         os.makedirs(project.base, exist_ok=True)
         with open(project.manual_path, 'w', encoding='utf-8') as f:
             json.dump(project.tagged_data, f, ensure_ascii=False, indent=2)
-
-
-def _get_next_batch(project, batch_size):
-    if project._cached_scores:
-        batch = project._cached_scores[:batch_size]
-        project._cached_scores = project._cached_scores[batch_size:]
-        return batch
-
-    candidates = []
-    for s in project._sentences:
-        if s["index"] in project._dispatched_indices:
-            continue
-        words = _extract_words(_strip_tags(s["text"]))
-        novelty = len(words - project.known_words)
-        candidates.append({"idx": s["index"], "score": float(novelty)})
-    candidates.sort(key=lambda x: -x["score"])
-    return candidates[:batch_size]
-
-
-def _load_crashing(project):
-    if not os.path.exists(project.crashing_path):
-        return []
-    with open(project.crashing_path, "r") as f:
-        return [json.loads(line) for line in f if line.strip()]
-
-
-def _save_crashing(project, entries):
-    with open(project.crashing_path, "w") as f:
-        for entry in entries:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-
-
-def _start_background_rebuild(project):
-    if project._rebuilding:
-        return
-    project._rebuilding = True
-    t = threading.Thread(target=_background_rebuild, args=(project,), daemon=True)
-    t.start()
-
-
-def _background_rebuild(project):
-    tagged_before = len(project.ranker._tagged_texts)
-    try:
-        if not tagged_before:
-            print(f"[{project.name}] Background rebuild: no tagged texts, skipping")
-            project._rebuilding = False
-            return
-
-        t0 = time.time()
-        project.ranker._train_models()
-        train_time = time.time() - t0
-        print(f"[{project.name}] Trained {len(project.ranker._tagged_texts)} texts in {train_time:.2f}s")
-
-        new_scores = []
-        new_crashing = []
-
-        t1 = time.time()
-        for s in project._sentences:
-            if s["index"] in project._dispatched_indices:
-                continue
-
-            try:
-                score = project.ranker.score_sentence(s["text"], project.known_words)
-                new_scores.append({"idx": s["index"], "score": score})
-            except Exception as e:
-                print(f"[{project.name}] scoring crashed idx={s['index']}: {e}")
-                new_crashing.append({
-                    "idx": s["index"],
-                    "text": s["text"][:500],
-                    "file_name": s["file_name"],
-                    "page_nr": s["page_nr"],
-                    "sentence_index": s["sentence_index"],
-                    "total": s["total"],
-                    "error": str(e)[:200],
-                    "added": datetime.utcnow().isoformat(),
-                })
-
-        new_scores.sort(key=lambda x: -x["score"])
-        project._cached_scores = new_scores
-        _save_crashing(project, new_crashing)
-        score_time = time.time() - t1
-
-        print(f"[{project.name}] Scored {len(new_scores)} sentences in {score_time:.2f}s"
-              f" ({len(new_scores)/max(score_time, 0.001):.0f} sentences/s),"
-              f" {len(new_crashing)} crashed")
-    except Exception as e:
-        print(f"[{project.name}] Background rebuild failed: {e}")
-    finally:
-        project._rebuilding = False
-        if len(project.ranker._tagged_texts) > tagged_before:
-            _start_background_rebuild(project)
 
 
 project_registry = ProjectRegistry()

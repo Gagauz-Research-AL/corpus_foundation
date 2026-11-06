@@ -37,8 +37,8 @@ COPY ranker_server.py /workspace/ranker_server.py
 COPY ranker_server_files/ /workspace/ranker_server_files/
 COPY tagger_files/ /workspace/tagger_files/
 
-RUN mkdir -p /workspace/ranker_projects/Default
-COPY labelstudio_import.json /workspace/ranker_projects/Default/import.json
+RUN mkdir -p /workspace/ranker_projects/Default/
+COPY ../labelstudio_import.json /workspace/ranker_projects/Default/import.json
 
 ENV RANKER_PROJECTS_DIR=/workspace/ranker_projects
 ENV LABEL_STUDIO_URL=http://172.17.0.1:8080
@@ -47,7 +47,7 @@ ENV RANKER_PORT=9090
 
 EXPOSE 9090
 
-VOLUME /workspace/ranker_projects
+#VOLUME /workspace/ranker_projects
 
 CMD ["python3", "/workspace/ranker_server.py"]
 

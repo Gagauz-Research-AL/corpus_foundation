@@ -9,9 +9,13 @@ docker cp opencode:workspace/corpus_foundation/tagger_files ./../
 
 docker cp opencode:workspace/corpus_foundation/labelstudio_export.py ./../
 
-python ./../labelstudio_export.py --input ../deromanised_corpus.json --output ../labelstudio_import.json
+cd..
+python labelstudio_export.py --input deromanised_corpus.json --output labelstudio_import.json
+cd build_utils
 
 docker build -f ../ranker_server_files\Dockerfile.ranker -t gagauz-ranker ./../
 docker container stop gagauz-ranker
 docker container rm gagauz-ranker
-docker run -d --name gagauz-ranker -p 9090:9090 gagauz-ranker
+
+#docker run -d --name gagauz-ranker -p 9090:9090 gagauz-ranker
+#docker-compose '../ranker_server_files/Docker-compose.ranker' up

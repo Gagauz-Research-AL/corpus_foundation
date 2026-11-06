@@ -3,7 +3,8 @@ import json
 import sys
 import re
 
-from tagger_files.sentence_ranker import SentenceRanker, _extract_words, _strip_tags
+from tagger_files.sentence_ranker import SentenceRanker
+from tagger_files.utils import extract_words
 
 # ANSI Colors
 COLORS = {
@@ -50,7 +51,7 @@ def main():
     old_texts = []
     for entry in tagged_data:
         if entry.get("tagged"):
-            known_words.update(_extract_words(entry["tagged"]))
+            known_words.update(extract_words(entry["tagged"]))
             old_texts.append(entry["tagged"])
     if old_texts:
         ranker.restore(old_texts)
@@ -118,11 +119,11 @@ def main():
                     return
                 elif choice == "a":
                     tagged_text = item["text"]
-                    known_words.update(_extract_words(tagged_text))
+                    known_words.update(extract_words(tagged_text))
                 elif choice == "e":
                     tagged_text = input("Enter replacement text: ").strip()
                     if tagged_text:
-                        known_words.update(_extract_words(tagged_text))
+                        known_words.update(extract_words(tagged_text))
                 elif choice == "r":
                     tagged_text = None
                 else:

@@ -1,0 +1,184 @@
+import logging
+from datetime import datetime
+
+from flask import jsonify, request
+
+from ranker_server_files.background import start_background_rebuild
+from ranker_server_files.config import DEFAULT_BATCH_SIZE
+from ranker_server_files.dispatch import build_ls_tasks, dispatch_batch, get_next_batch, sync_dispatched
+from ranker_server_files.ls_client import label_studio
+from ranker_server_files.project import project_registry
+from tagger_files.utils import extract_words, strip_tags
+
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logger.addHandler(logging.StreamHandler())
+    logger.setLevel(logging.INFO)
+
+
+def handle_setup(project_name):
+    project = project_registry.load_or_create(project_name)
+    logger.info(f"[{project_name}] Setup: {len(project._sentences)} sentences, LS project ID: {project.config.get('ls_project_id')}")
+
+    batch_size_arg = request.args.get("batch_size")
+    if batch_size_arg is not None:
+        try:
+            batch_size_arg = int(batch_size_arg)
+        except (ValueError, TypeError):
+            logger.info(f"[{project_name}] Invalid batch_size value: {batch_size_arg}, ignoring")
+            batch_size_arg = None
+    if batch_size_arg is not None:
+        project.config["batch_size"] = batch_size_arg
+        project_registry._save_config(project)
+        logger.info(f"[{project_name}] Batch size set to {batch_size_arg}")
+        return jsonify({"ok": True})
+
+    data = request.get_json(force=True)
+    ls_id = label_studio.extract_project_id(data)
+    if ls_id:
+        project.config["ls_project_id"] = ls_id
+        if not project.config.get("created_at"):
+            project.config["created_at"] = datetime.utcnow().isoformat()
+        project_registry._save_config(project)
+        logger.info(f"[{project_name}] LS project ID extracted: {ls_id}")
+    else:
+        logger.info(f"[{project_name}] WARNING: could not extract LS project ID from request body")
+
+    sync_dispatched(project)
+    if len(project._dispatched_indices) == 0:
+        dispatch_batch(project)
+    return jsonify({"model_version": "ranker_v1"})
+
+
+def handle_webhook(project_name):
+    project = project_registry.load_or_create(project_name)
+    data = request.get_json(force=True)
+
+    project_info = data.get("project", {})
+    if isinstance(project_info, dict) and project_info.get("id"):
+        project.config["ls_project_id"] = project_info["id"]
+    elif isinstance(project_info, str) and "." in project_info:
+        project.config["ls_project_id"] = project_info.split(".")[0]
+    project_registry._save_config(project)
+
+    annotation = data.get("annotation", {})
+    completed_by = annotation.get("completed_by")
+    author = "unknown"
+    if completed_by:
+        author = label_studio.resolve_user(completed_by)
+
+    action = data.get("action", "")
+
+    if action in ("ANNOTATION_CREATED", "ANNOTATION_UPDATED"):
+        annotation = data.get("annotation", {})
+        if annotation.get("was_cancelled"):
+            return jsonify({"result": "ok", "status": "ok"}), 201
+
+        task = data.get("task", {})
+        tid = task.get("id")
+        result_list = annotation.get("result", [])
+
+        curated_text = None
+        status_choice = None
+
+        for r in result_list:
+            if r.get("from_name") == "curated":
+                curated_text = r.get("value", {}).get("text", [None])[0]
+            elif r.get("from_name") == "status":
+                status_choice = r.get("value", {}).get("choices", [None])[0]
+
+        if tid is not None:
+            project.annotated_ids.add(tid)
+
+        raw_text = task.get("data", {}).get("raw_text", "")
+
+        if status_choice == "Rejected":
+            project.tagged_data.append({
+                "before": raw_text,
+                "tagged": None,
+                "rejected": True,
+                "author": author,
+            })
+            project_registry._save_manual_tagged(project)
+
+        elif curated_text:
+            project.tagged_data.append({
+                "before": raw_text,
+                "tagged": curated_text,
+                "rejected": False,
+                "author": author,
+            })
+            project_registry._save_manual_tagged(project)
+            project.known_words.update(extract_words(curated_text))
+            project.ranker._tagged_texts.append(strip_tags(curated_text))
+
+            if len(project.tagged_data) % project.config.get("batch_size", DEFAULT_BATCH_SIZE) == 0:
+                sync_dispatched(project)
+                dispatch_batch(project)
+                start_background_rebuild(project)
+
+    elif action == "START_TRAINING":
+        logger.info(f"[{project_name}] START_TRAINING received")
+        project.ranker._tagged_texts = [
+            strip_tags(e["tagged"]) for e in project.tagged_data if e.get("tagged")
+        ]
+        project.ranker._train_models()
+        logger.info(f"[{project_name}] Retrained on {len(project.ranker._tagged_texts)} sentences")
+
+    elif action == "ANNOTATION_DELETED":
+        task = data.get("task", {})
+        tid = task.get("id")
+        if tid is not None:
+            project.annotated_ids.discard(tid)
+
+    return jsonify({"result": "ok", "status": "ok"}), 201
+
+
+def handle_push(project_name):
+    project = project_registry.load_or_create(project_name)
+    logger.info(f"[{project_name}] /push called")
+
+    ls_id = project.config.get("ls_project_id")
+    if not ls_id:
+        return jsonify({"result": "error", "message": "No LS project ID configured"}), 400
+
+    sync_dispatched(project)
+    batch = get_next_batch(project, 1)
+    if not batch:
+        return jsonify({"result": "ok", "message": "No undispatched sentences remaining"})
+
+    entry = batch[0]
+    task_data = build_ls_tasks(project, [entry])[0]
+    raw_text = task_data["data"]["raw_text"]
+
+    try:
+        label_studio.instance().projects.import_tasks(id=int(ls_id), request=[task_data])
+        project._dispatched_indices.add(entry["idx"])
+        logger.info(f"[{project_name}] /push dispatched sentence {entry['idx']}")
+    except Exception as error:
+        logger.info(f"[{project_name}] /push failed: {error}")
+        return jsonify({"result": "error", "message": str(error)}), 500
+
+    return jsonify({
+        "result": "ok",
+        "message": "Pushed 1 sentence",
+        "index": entry["idx"],
+        "raw_text": raw_text[:120],
+    })
+
+
+def handle_predict(project_name):
+    project = project_registry.load_or_create(project_name)
+    results = []
+    for task in request.get_json(force=True).get("tasks", []):
+        raw_text = task.get("data", {}).get("raw_text", "")
+        score = project.ranker.score_sentence(raw_text, project.known_words)
+        results.append({
+            "result": [{
+                "from_name": "status", "to_name": "original",
+                "type": "choices", "value": {"choices": ["Accepted"]},
+            }],
+            "score": score,
+            "model_version": "ranker_v1",
+        })
+    return jsonify({"results": results})

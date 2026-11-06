@@ -3,14 +3,15 @@ import os
 
 from flask import Flask, jsonify, request
 
-from ranker_server_files.services import (
-    handle_setup, handle_webhook,
-    handle_push, handle_predict,
-    LabelStudioClient, RANKER_PROJECTS_DIR, LABEL_STUDIO_URL, LABEL_STUDIO_API_KEY,
+from ranker_server_files.config import (
+    LABEL_STUDIO_API_KEY, LABEL_STUDIO_URL, RANKER_PORT, RANKER_PROJECTS_DIR,
 )
+from ranker_server_files.handlers import (
+    handle_predict, handle_push, handle_setup, handle_webhook,
+)
+from ranker_server_files.ls_client import LabelStudioClient
 
 app = Flask(__name__)
-RANKER_PORT = int(os.environ.get("RANKER_PORT", "9090"))
 
 
 @app.route('/health', methods=['GET'])
