@@ -6,7 +6,183 @@ PDF text extraction and cleanup pipeline for building a Gagauz language word ban
 
 ---
 
-## Pipeline Context
+## V2 Pipeline (current)
+
+**Status:** The `_v2` scripts are the current pipeline. The original scripts
+(`mark_files.py`, `extract_text.py`, `dehyphenise.py`, `deromanise.py`,
+`labelstudio_export.py`) are retained as legacy/reference only and are not part of
+a v2 run. See [Legacy v1 Pipeline (XML tags)](#legacy-v1-pipeline-xml-tags) below.
+
+Each stage is self-contained (no shared v2 module) and reads the previous stage's
+output file.
+
+### Run order
+
+```bash
+python mark_files_v2.py
+python extract_text_v2.py
+python dehyphenise_v2.py
+python deromanise_v2.py
+python labelstudio_export_v2.py
+```
+
+### Data model
+
+- **Stage 2 output** (`raw_corpus_v2.json`) is plain text: no `tags`, no page
+  `status`.
+- **Stage 3+ pages** keep plain text and add a `tags` array only to pages that
+  have entries. Tags are per distinct word per page; `word` is the word with
+  surrounding punctuation removed and always exists in `text`.
+
+**Rejection semantics:** legacy `rejected_pages.json` / page `status: "Rejected"`
+is page-level PDF rejection (a whole page excluded or marked), not sentence
+rejection. Text-tagger sentence rejection (`skipped`) is separate and remains
+supported by the text-tagger.
+
+Tag shape:
+
+```json
+{ "word": "...", "type": "...", "candidate": "..." }
+```
+
+`candidate` exists **only** on `hyphenated-multi-variant`.
+
+| Tag type | Meaning | Candidate |
+|---|---|---|
+| `hyphenised` | pending; hyphenation not fully resolved | no |
+| `dehyphenised-auto` | informational; automatically dehyphenised | no |
+| `hyphenated-multi-variant` | informational; known term kept, whole-word join also matched | yes |
+| `hyphenised-reduplication` | informational; repeated hyphenated word preserved | no |
+| `proper-term` | informational; capitalised hyphenated sequence preserved | no |
+| `proper-name` | informational; all-caps people/org name preserved | no |
+| `romanism` | pending; Romanian diacritics not confirmed | no |
+
+Fully resolved words also get a per-page `dehyphenised_auto` entry:
+
+```json
+{ "word": "ședința", "case_type": "lower_case", "pass": 1 }
+```
+
+Unresolved hyphenated candidates are written to `dehyphenised_failed_v2.json` as:
+
+```json
+{
+  "terms": [
+    { "candidate": "premyer-minis-tru", "file_name": "x.pdf", "page": 7, "pass": 1 }
+  ]
+}
+```
+
+Stats are nested per stage and each stage preserves earlier stats:
+
+```json
+"metadata": {
+  "unique_words_count": 0,
+  "stats": {
+    "extract": {},
+    "dehyphenise": {},
+    "deromanise": {}
+  }
+}
+```
+
+### Stage summaries
+
+**Stage 1 — `mark_files_v2.py` (registry).**
+Scans `raw_pdfs/` recursively, marks pages with `len(text) <= threshold`, and
+writes `registry.json` (`file_name`, `directory`, `unprocessed_pages`). CLI:
+`--directory/-d` (default `./raw_pdfs`), `--registry/-r` (default
+`./registry.json`), `--threshold/-t` (default `300`), `--skip/-s` (default
+`./skip.json`). `skip.json` maps PDF basename to 0-based page indices to exclude
+from the low-text check. The registry stores basename + directory; `raw_pdfs/` is
+flat today.
+
+**Stage 2 — `extract_text_v2.py` (clean text).**
+Reads `registry.json` as the file list, extracts text with PyMuPDF, and writes
+plain text only (no tags, no status; rejected pages are disregarded). Cleanup:
+joins soft hyphens, applies comment-aware multiline blacklist patterns (including
+boilerplate) with a horizontal-space collapse, applies `transformations.txt` as
+ordered plain substring replacements, then keeps/drops tokens with a two-stage
+filter: allowed characters first, `allowed_patterns.txt` as fallback. Uppercase
+`Q` is allowed; `q`, `w`, and `x` are kept. Illegal characters are reported to
+the console grouped by character.
+
+**Stage 3 — `dehyphenise_v2.py` (hyphenation).**
+Two passes with a freshly rebuilt vocabulary before each pass. Resolution
+precedence is **P → R → B → A → C**: proper terms/names are preserved and tagged;
+reduplicated hyphenated words (equal case-insensitive parts whose repeated part is
+a known word, e.g. `biri-biri`) are preserved and tagged
+`hyphenised-reduplication` without dehyphenisation; known hyphenated terms
+(dedicated DB + regex patterns, exact then lowercase) are kept, with
+`hyphenated-multi-variant` when the whole-word join is also known; whole-word
+joins are committed automatically; otherwise variant matching and greedy partial
+joins are tried. Partial joins keep unresolved hyphens and remain `hyphenised`.
+Tag retargeting and `(page, word, type)` dedupe make reruns safe. Also writes
+`dehyphenised_failed_v2.json`.
+
+**Stage 4 — `deromanise_v2.py` (Romanian diacritics).**
+Option B whole-word verification: `ș ț Ș Ț` map to `ş ţ Ş Ţ`; a correction is
+committed only when the corrected lowercase word is already known in the corpus.
+No hyphenation logic, and `dehyphenised_auto` is **not** updated. Unverified words
+stay in the text and get a `romanism` tag (no `candidate`).
+
+**Stage 5 — `labelstudio_export_v2.py` (export).**
+Reads Stage 4 output and emits a plain JSON task list for import into
+`/workspace/text-tagger`. Uses an inline sentence splitter (sentences never span
+pages) and whole-word tag matching (exact case first, then case-insensitive).
+Emits all tag types and all overlapping occurrences; tags that cannot be located
+are counted in console stats. No `predictions`, no `status`.
+
+### Config files
+
+| File | Purpose |
+|------|---------|
+| `extract_text_files/allowed_chars.txt` | Valid Gagauz character set; includes uppercase `Q` and keeps `q`/`w`/`x` |
+| `extract_text_files/allowed_patterns.txt` | Fallback regex patterns when the character check fails |
+| `extract_text_files/not_allowed_patterns.txt` | Comment-aware regex blacklist (URLs, emails, boilerplate); compiled with `MULTILINE` |
+| `extract_text_files/transformations.txt` | Ordered plain-substring replacements for OCR/punctuation cleanup |
+| `dehyphenise_files/known_hyphenated_words.txt` | Dedicated external known-hyphenated-term DB, one term per line; maintained externally and currently empty |
+| `dehyphenise_files/known_hyphenated_word_patterns.txt` | Regex patterns for known hyphenated terms; comment-aware |
+| `dehyphenise_files/known_word_bank.txt` | Gold word bank added to the Stage 3 vocabulary |
+| `registry.json` | Stage 1 output / Stage 2 input |
+| `skip.json` | Optional Stage 1 page-skip map (`{file_name: [page, ...]}`) |
+
+### Output filenames
+
+| Stage | Output |
+|---|---|
+| 1 | `registry.json` |
+| 2 | `raw_corpus_v2.json` |
+| 3 | `dehyphenised_corpus_v2.json`, `dehyphenised_failed_v2.json` |
+| 4 | `deromanised_corpus_v2.json` |
+| 5 | `labelstudio_import_v2.json` |
+
+### Stretch goal (not implemented)
+
+A future extraction enhancement may add `url` / `email` tags as metadata instead
+of only deleting those matches. This is a stretch goal for `extract_text_v2.py`
+and is not implemented.
+
+---
+
+## Legacy v1 Pipeline (XML tags)
+
+> **Legacy notice:** The v1 pipeline documentation below — Pipeline Context,
+> Configuration Files, Workflow, Output Schemas, Usage, and the legacy Stage 5
+> XML-export notes — describes the original v1 pipeline (`mark_files.py`,
+> `extract_text.py`, `dehyphenise.py`, `deromanise.py`, `labelstudio_export.py`).
+> It is retained for reference only. V1 embeds `<hyphenated>` / `<romanism>` XML
+> tags directly in corpus `text` and produces `raw_corpus.json`,
+> `dehyphenised_corpus.json`, and `deromanised_corpus.json`; it also supports
+> `rejected_pages.json` and page `status`. Do **not** use these instructions for
+> new runs — use the v2 pipeline above. Any later mention of XML tags, those
+> corpus filenames, or page `status` refers to this legacy behavior. Standalone
+> helper tools (statistical analysis, SentencePiece training, ranker server)
+> remain separate from both pipelines.
+
+---
+
+## Legacy v1 Pipeline Context
 
 This is a **4-stage pipeline**:
 

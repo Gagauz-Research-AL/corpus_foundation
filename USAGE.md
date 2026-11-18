@@ -1,10 +1,13 @@
-# PDF Text Extraction Script
+# PDF Text Extraction Scanner (v2)
 
 ## Usage
 
 ```bash
-python process_pdfs.py [OPTIONS] --directory <pdf_directory>
+python mark_files_v2.py [OPTIONS] --directory <pdf_directory>
 ```
+
+`mark_files_v2.py` is the current (v2) Stage 1 scanner. It scans PDFs, marks
+low-text pages, and writes `registry.json` for `extract_text_v2.py`.
 
 **Default paths** (relative to script location):
 - Registry: `./registry.json`
@@ -14,12 +17,14 @@ python process_pdfs.py [OPTIONS] --directory <pdf_directory>
 
 | Parameter | Short | Required | Default | Description |
 |----------|--|-------|----------|------------|
-| `--directory` | `-d` | Yes | `./raw_pdfs` | Directory containing PDF files (recursive search) |
+| `--directory` | `-d` | No | `./raw_pdfs` | Directory containing PDF files (recursive search) |
 | `--registry` | `-r` | No | `./registry.json` | Output JSON registry file path |
 | `--threshold` | `-t` | No | `300` | Max characters per page to mark as unprocessed |
 | `--skip` | `-s` | No | `./skip.json` | Optional path to skip.json file |
 
-**Note:** Script runs without arguments using all defaults.
+**Note:** Script runs without arguments using all defaults. Pages with
+`len(text) <= threshold` are marked unprocessed; pages listed in `skip.json` are
+excluded from that check.
 
 ## Skip JSON Schema
 
@@ -36,7 +41,7 @@ python process_pdfs.py [OPTIONS] --directory <pdf_directory>
 
 **Behavior:** Skipped pages are excluded from `unprocessed_pages`, but the file still appears in registry with those pages NOT marked unprocessed. Empty page list `[]` for a file means either all pages pass threshold or all are skipped.
 
-**Note:** If skip.json doesn't exist or is empty `{}`, no pages are skipped and all pages with `< threshold` characters are marked `unprocessed`.
+**Note:** If skip.json is missing, no pages are skipped and all pages with `<= threshold` characters are marked `unprocessed`. An empty object `{}` has the same effect.
 
 ## Registry Schema
 
@@ -58,44 +63,24 @@ python process_pdfs.py [OPTIONS] --directory <pdf_directory>
 ```
 
 **Fields:**
-- `files`: Array of PDF processing entries
+- `files`: Array of all PDF processing entries
 - `file_name`: PDF filename (basename only)
-- `directory`: Directory path (used for grouping entries)
-- `unprocessed_pages`: Array of page indices where `text_count <= threshold`
-  - Empty `[]` = all pages successfully processed (≥ threshold) or all skipped
-  - Contains page indices where text extraction was insufficient
+- `directory`: Source directory path (used to reconstruct the full path)
+- `unprocessed_pages`: Array of page indices where `len(text) <= threshold`
+  - Empty `[]` = all pages successfully processed (above threshold) or all skipped
+  - Contains page indices where extracted text was insufficient
 
-## Registry Schema
+**Limitation:** The registry stores basename + directory, so nested
+subdirectories would not round-trip. `raw_pdfs/` is flat today.
 
-```json
-{
-  "files": [
-    {
-      "file_name": "example.pdf",
-      "unprocessed_pages": []
-    }
-  ]
-}
-```
+## Relationship to legacy scripts
 
-- `file_name`: PDF filename
-- `unprocessed_pages`: Array of page indices with insufficient text (< threshold characters)
-- Empty array `[]` means all pages were successfully processed (or skipped via skip.json)
-
-## Skip Functionality
-
-Create a `skip.json` file to force-exclude specific pages from being marked as unprocessed:
-
-```json
-{
-  "example.pdf": [0, 1, 5]
-}
-```
-
-This tells the script to ignore pages 0, 1, and 5 for `example.pdf`, even if they have low text content.
+- `mark_files_v2.py` is the current v2 scanner documented here.
+- `mark_files.py` is the surviving original (v1) scanner, retained for reference.
+- `process_pdfs.py` was a byte-identical duplicate of `mark_files.py` and has been
+  removed.
 
 ## Files
 
 - `registry.json` - Stores unprocessed pages per PDF (schema: `{"files": [...]}`)
 - `skip.json` - Optional: defines pages to force-exclude per PDF
-

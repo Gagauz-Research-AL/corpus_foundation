@@ -12,7 +12,7 @@ services:
   #    - gagauz-net
 
   ranker-server:
-    #image: mypersonaldockeracc/gagauz-volunteer-research-gagauz-ranker:0.2-alpha
+    #image: mypersonaldockeracc/gagauz-volunteer-research-gagauz-ranker:0.4-alpha
     image: gagauz-ranker:latest
     container_name: gagauz-ranker-integrated
     ports:

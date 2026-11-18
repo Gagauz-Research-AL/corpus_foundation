@@ -9,3 +9,11 @@ file://[^\s<>\"]*
 // Retrieved 2026-05-02, License - CC BY-SA 4.0
 
 (http|https)?:\/\/(www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*)
+^\s*Ana Sözü Ana Sözü Yaşa, benim Halkım!.*$
+^\s*\d{1,2}\s+(?:Büük|Küçük|Baba Marta|Çiçek|Hederlez|Kirez|Orak|Harman|Ceviz|Canavar|Kasım|Kırım)(?:\s+ay)?\s+\d{4}\s+\d{1,2}\s+(?:Yanvar|Fevral|Mart|Aprel|May|İyün|İyül|Avgust|Sentäbri|Oktäbri|Noyabri|Dekabri)\s+\d{4}\s*$
+(?:Sonu\.\s*)?Çeketmesi\s*\d+-ci sayfada\.?
+^\s*\d+-ci sayfada\s*$
+Foto\s*-\s*"Ana Sözü"
+^\s*Çıkêr\s+14\.08\.1988.*$
+^\s*Todur\s+ZANET\s+Baş\s+redaktor.*$
+^\s*(?:tel|fax|e-mail|e-mail:|www\.).*$
