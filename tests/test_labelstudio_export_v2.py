@@ -35,6 +35,28 @@ class SplitSentencesTests(unittest.TestCase):
         )
 
 
+class SplitSentencesProtectedTests(unittest.TestCase):
+    def test_url_with_question_mark_is_not_split(self):
+        url = 'https://example.com/a.aspx?Id=ABC'
+        text = f'Visit {url} now. Next sentence.'
+        tags = [{'word': url, 'type': 'url'}]
+
+        self.assertEqual(
+            labelstudio_export_v2.split_sentences_protected(text, tags),
+            [f'Visit {url} now.', 'Next sentence.'],
+        )
+
+    def test_email_is_not_split_at_dot(self):
+        email = 'User@Example.COM'
+        text = f'Write to {email} today. Next sentence.'
+        tags = [{'word': email, 'type': 'email'}]
+
+        self.assertEqual(
+            labelstudio_export_v2.split_sentences_protected(text, tags),
+            [f'Write to {email} today.', 'Next sentence.'],
+        )
+
+
 class BuildTokenMapsTests(unittest.TestCase):
     def test_offsets_exclude_punctuation_and_keep_hyphens(self):
         text = 'Ana, are (mere) bir-bir.'
@@ -265,6 +287,86 @@ class BuildTasksTests(unittest.TestCase):
             for tag in task['data']['tags']:
                 if tag['type'] != 'hyphenated-multi-variant':
                     self.assertEqual(tag['candidates'], [])
+
+    def test_url_email_phone_use_exact_substring_matching(self):
+        corpus = {
+            'files': [{
+                'file_name': 'web.pdf',
+                'pages': [{
+                    'page_nr': 0,
+                    'text': (
+                        'Scrie https://a.com/x?y=1 user@b.com '
+                        'și 022 28-18-04.'
+                    ),
+                    'tags': [
+                        {'word': 'https://a.com/x?y=1', 'type': 'url'},
+                        {'word': 'user@b.com', 'type': 'email'},
+                        {'word': '022 28-18-04', 'type': 'phone'},
+                    ],
+                }],
+            }],
+        }
+        stats = labelstudio_export_v2.new_stats()
+
+        tasks = labelstudio_export_v2.build_tasks(corpus, stats)
+
+        self.assertEqual(len(tasks), 1)
+        tags = tasks[0]['data']['tags']
+        self.assertEqual(
+            {tag['type'] for tag in tags},
+            {'url', 'email', 'phone'},
+        )
+        for tag in tags:
+            raw_text = tasks[0]['data']['raw_text']
+            self.assertLess(tag['left_pos'], tag['right_pos'])
+            self.assertLessEqual(tag['right_pos'], len(raw_text))
+            word = raw_text[tag['left_pos']:tag['right_pos']]
+            expected = {
+                'url': 'https://a.com/x?y=1',
+                'email': 'user@b.com',
+                'phone': '022 28-18-04',
+            }[tag['type']]
+            self.assertEqual(word, expected)
+
+        self.assertEqual(stats['tag_types']['url'], 1)
+        self.assertEqual(stats['tag_types']['email'], 1)
+        self.assertEqual(stats['tag_types']['phone'], 1)
+        self.assertEqual(stats['tag_not_found'], 0)
+        self.assertIn('phone', stats['tag_types'])
+
+    def test_substring_tags_emit_all_occurrences(self):
+        corpus = {
+            'files': [{
+                'file_name': 'web.pdf',
+                'pages': [{
+                    'page_nr': 0,
+                    'text': (
+                        'Sună 022 28-18-04 acum. '
+                        'Din nou 022 28-18-04 aici.'
+                    ),
+                    'tags': [
+                        {'word': '022 28-18-04', 'type': 'phone'},
+                    ],
+                }],
+            }],
+        }
+
+        tasks = labelstudio_export_v2.build_tasks(
+            corpus, labelstudio_export_v2.new_stats(),
+        )
+
+        phone_tags = [
+            tag for task in tasks for tag in task['data']['tags']
+            if tag['type'] == 'phone'
+        ]
+        self.assertEqual(len(phone_tags), 2)
+        for task in tasks:
+            raw_text = task['data']['raw_text']
+            for tag in task['data']['tags']:
+                self.assertEqual(
+                    raw_text[tag['left_pos']:tag['right_pos']],
+                    '022 28-18-04',
+                )
 
     def test_no_duplicate_identical_tag_entries_per_task(self):
         corpus = {

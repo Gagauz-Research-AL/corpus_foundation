@@ -14,6 +14,13 @@ _ALLOWED_PATTERNS_PATH = 'extract_text_files/allowed_patterns.txt'
 _NOT_ALLOWED_PATTERNS_PATH = 'extract_text_files/not_allowed_patterns.txt'
 _TRANSFORMATIONS_PATH = 'extract_text_files/transformations.txt'
 
+_URL_RE = re.compile(r'(?:https?://|ftp://|file://|www\.)[^\s<>"]+')
+_EMAIL_RE = re.compile(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}')
+_PHONE_RE = re.compile(
+    r'(?<![\w+\-])(?!0\d-\d{2}(?:\s|$))(?:\+373|0)(?:[\s\-]*\d){7,11}(?!\w)'
+)
+_TAG_TRAILING_PUNCT = '.,;:!?)]}\'"'
+
 _allowed_chars = set()
 _allowed_patterns = []
 _not_allowed_patterns = []
@@ -89,8 +96,53 @@ def passes_filter(word):
     return any(pattern.fullmatch(word) for pattern in _allowed_patterns)
 
 
+def overlaps_span(start, end, spans):
+    """Return True when [start, end) overlaps any (span_start, span_end)."""
+    return any(start < span_end and span_start < end
+               for span_start, span_end in spans)
+
+
+def detect_tags(text, stats):
+    """Detect URL/email/phone tags and the spans they occupy in text."""
+    tags = []
+    spans = []
+    seen = set()
+
+    def emit(word, tag_type, start, end, counter):
+        key = (word, tag_type)
+        if key not in seen:
+            seen.add(key)
+            tags.append({'word': word, 'type': tag_type})
+            stats[counter] += 1
+        spans.append((start, end))
+
+    for match in _URL_RE.finditer(text):
+        word = match.group().rstrip(_TAG_TRAILING_PUNCT)
+        if word:
+            emit(word, 'url', match.start(), match.start() + len(word),
+                 'url_tags')
+
+    for match in _EMAIL_RE.finditer(text):
+        word = match.group().rstrip(_TAG_TRAILING_PUNCT)
+        if word:
+            emit(word, 'email', match.start(), match.start() + len(word),
+                 'email_tags')
+
+    for match in _PHONE_RE.finditer(text):
+        if overlaps_span(match.start(), match.end(), spans):
+            continue
+        raw = match.group()
+        if not 8 <= sum(char.isdigit() for char in raw) <= 12:
+            continue
+        word = re.sub(r'\s+', ' ', raw).strip()
+        if word:
+            emit(word, 'phone', match.start(), match.end(), 'phone_tags')
+
+    return tags, spans
+
+
 def process_text(text, stats):
-    """Run the extraction pipeline for one page."""
+    """Run the extraction pipeline for one page; return (text, tags)."""
     text, joins = re.subn(r'\u00ad\s*', '', text)
     stats['soft_hyphen_joins'] += joins
 
@@ -112,14 +164,15 @@ def process_text(text, stats):
         key = f'{from_str} -> {to_str}'
         stats['transformations_applied'][key] = stats['transformations_applied'].get(key, 0) + count
 
-    words = text.split()
+    tags, tag_spans = detect_tags(text, stats)
     kept_tokens = []
 
-    for token in words:
-        token = token.strip()
+    for match in re.finditer(r'\S+', text):
+        token = match.group()
         word, _, _ = strip_surrounding_punctuation(token)
+        tagged = overlaps_span(match.start(), match.end(), tag_spans)
 
-        if passes_filter(word):
+        if tagged or passes_filter(word):
             kept_tokens.append(token)
             stats['tokens_kept'] += 1
         else:
@@ -128,7 +181,7 @@ def process_text(text, stats):
                 if char not in _allowed_chars:
                     _illegal_chars.setdefault(char, set()).add(word)
 
-    return ' '.join(kept_tokens)
+    return ' '.join(kept_tokens), tags
 
 
 def get_illegal_chars_report():
@@ -180,6 +233,9 @@ def extract(registry_path='registry.json', corpus_location='raw_corpus_v2.json',
         'transformations_applied': {},
         'soft_hyphen_joins': 0,
         'illegal_chars': {},
+        'url_tags': 0,
+        'email_tags': 0,
+        'phone_tags': 0,
     }
 
     files = []
@@ -221,13 +277,16 @@ def extract(registry_path='registry.json', corpus_location='raw_corpus_v2.json',
 
             page = doc[page_num]
             text = page.get_text()
-            cleaned_text = process_text(text, stats)
+            cleaned_text, tags = process_text(text, stats)
 
             if cleaned_text.strip():
-                file_entry_out['pages'].append({
+                page_entry = {
                     'page_nr': page_num,
                     'text': cleaned_text,
-                })
+                }
+                if tags:
+                    page_entry['tags'] = tags
+                file_entry_out['pages'].append(page_entry)
                 stats['pages'] += 1
                 for word in cleaned_text.split():
                     all_words.add(word)

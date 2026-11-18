@@ -21,7 +21,12 @@ _TAG_TYPES = (
     'proper-term',
     'proper-name',
     'dehyphenised-auto',
+    'url',
+    'email',
+    'phone',
 )
+
+_SUBSTRING_TAG_TYPES = {'url', 'email', 'phone'}
 
 _MAX_SAMPLES = 40
 
@@ -39,6 +44,33 @@ def save_json(data, path):
 def split_sentences(text):
     parts = _SENTENCE_SPLIT_RE.split(text)
     return [p.strip() for p in parts if p.strip()]
+
+
+def split_sentences_protected(text, tags):
+    """Split sentences without cutting through URL/email/phone tag words."""
+    words = sorted(
+        {
+            tag.get('word', '')
+            for tag in tags
+            if tag.get('type') in _SUBSTRING_TAG_TYPES and tag.get('word')
+        },
+        key=len,
+        reverse=True,
+    )
+    protected = {}
+    for index, word in enumerate(words):
+        placeholder = f'\ue000{index}\ue001'
+        if word in text:
+            protected[placeholder] = word
+            text = text.replace(word, placeholder)
+
+    parts = split_sentences(text)
+    if protected:
+        for index, part in enumerate(parts):
+            for placeholder, word in protected.items():
+                part = part.replace(placeholder, word)
+            parts[index] = part
+    return parts
 
 
 def build_token_maps(text):
@@ -80,6 +112,19 @@ def find_tag_occurrences(word, exact_map, lower_map):
     return lower_map.get(word.lower(), [])
 
 
+def find_substring_occurrences(text, word):
+    """Return every exact substring occurrence of word in text."""
+    if not word:
+        return []
+
+    occurrences = []
+    start = text.find(word)
+    while start != -1:
+        occurrences.append((start, start + len(word)))
+        start = text.find(word, start + 1)
+    return occurrences
+
+
 def build_candidates(tag):
     if tag.get('type') != 'hyphenated-multi-variant':
         return []
@@ -112,7 +157,7 @@ def build_tasks(corpus, stats):
             page_nr = page['page_nr']
             text = page.get('text', '')
             tags = page.get('tags', [])
-            sentences = split_sentences(text)
+            sentences = split_sentences_protected(text, tags)
             total_sentences = len(sentences)
             stats['sentences'] += total_sentences
 
@@ -123,9 +168,15 @@ def build_tasks(corpus, stats):
                 matches = []
 
                 for tag_index, tag in enumerate(tags):
-                    occurrences = find_tag_occurrences(
-                        tag.get('word', ''), exact_map, lower_map
-                    )
+                    word = tag.get('word', '')
+                    if tag.get('type') in _SUBSTRING_TAG_TYPES:
+                        occurrences = find_substring_occurrences(
+                            sentence, word
+                        )
+                    else:
+                        occurrences = find_tag_occurrences(
+                            word, exact_map, lower_map
+                        )
                     if occurrences:
                         tag_found[tag_index] = True
                     for left_pos, right_pos in occurrences:

@@ -20,7 +20,12 @@ _INFO_TAG_TYPES = {
     'hyphenised-reduplication',
     'proper-term',
     'proper-name',
+    'url',
+    'email',
+    'phone',
 }
+
+_PRESERVED_INFO_TAG_TYPES = {'url', 'email', 'phone'}
 
 
 def load_json(path):
@@ -357,7 +362,8 @@ def drop_stale_tags(page, stats):
     text = page.get('text', '')
     kept = []
     for tag in tags:
-        if word_exists(text, tag.get('word', '')):
+        if (tag.get('type') in _PRESERVED_INFO_TAG_TYPES
+                or word_exists(text, tag.get('word', ''))):
             kept.append(tag)
         else:
             stats['stale_tags_dropped'] += 1

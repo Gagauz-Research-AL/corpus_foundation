@@ -10,6 +10,17 @@ except ImportError:
     import fitz as pyMupdfClient
 
 
+def normalize_directory(path: str):
+    """
+    Normalize directory spelling so raw_pdfs, ./raw_pdfs and raw_pdfs/
+    are treated identically. Keeps the familiar ./raw_pdfs style.
+    """
+    path = os.path.normpath(path)
+    if not os.path.isabs(path) and not path.startswith('.'):
+        path = './' + path
+    return path
+
+
 def find_all_pdfs(directory: str):
     """
     Simple, side-effect free function that finds all PDFs.
@@ -17,9 +28,11 @@ def find_all_pdfs(directory: str):
     """
     pdf_files = []
     for root, dirs, files in os.walk(directory):
-        for file in files:
+        dirs.sort()
+        for file in sorted(files):
             if file.lower().endswith('.pdf'):
                 pdf_files.append(os.path.join(root, file))
+    pdf_files.sort()
     return pdf_files
 
 
@@ -86,8 +99,10 @@ def main():
                         help='Optional path to skip.json file')
     args = parser.parse_args()
 
+    directory = normalize_directory(args.directory)
+
     # Find PDFs (side-effect free, doesn't know about registry)
-    pdf_files = find_all_pdfs(args.directory)
+    pdf_files = find_all_pdfs(directory)
 
     # Get skip registry (side-effect free)
     skip_registry = load_skip_registry(args.skip)
@@ -102,7 +117,7 @@ def main():
         file_name = os.path.basename(file_path)
         entry = {
             'file_name': file_name,
-            'directory': args.directory,
+            'directory': directory,
             'unprocessed_pages': []
         }
         registry['files'].append(entry)

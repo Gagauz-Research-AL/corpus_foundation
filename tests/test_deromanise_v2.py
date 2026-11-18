@@ -64,6 +64,48 @@ class ReplaceWordTests(unittest.TestCase):
         )
 
 
+class GatherCandidatesTests(unittest.TestCase):
+    def test_skips_words_with_url_email_or_phone_tags(self):
+        page = {
+            'text': (
+                'http://example.com/ședința userș@example.com '
+                '022 28-18-04'
+            ),
+            'tags': [
+                {'word': 'http://example.com/ședința', 'type': 'url'},
+                {'word': 'userș@example.com', 'type': 'email'},
+                {'word': '022 28-18-04', 'type': 'phone'},
+            ],
+        }
+
+        self.assertEqual(deromanise_v2.gather_candidates(page), [])
+
+    def test_info_tagged_words_get_no_romanism_tag(self):
+        tags = [
+            {'word': 'http://example.com/ședința', 'type': 'url'},
+            {'word': 'userș@example.com', 'type': 'email'},
+            {'word': '022 28-18-04', 'type': 'phone'},
+        ]
+        page = {
+            'page_nr': 0,
+            'text': (
+                'http://example.com/ședința userș@example.com '
+                '022 28-18-04'
+            ),
+            'tags': [dict(tag) for tag in tags],
+        }
+        stats = deromanise_v2.new_stats()
+
+        deromanise_v2.process_page(page, 'x.pdf', set(), stats)
+
+        self.assertEqual(page['tags'], tags)
+        self.assertEqual(stats['checked'], 0)
+        self.assertEqual(stats['not_found'], 0)
+        self.assertFalse(
+            any(tag['type'] == 'romanism' for tag in page['tags'])
+        )
+
+
 class ProcessPageTests(unittest.TestCase):
     def test_option_b_success_replaces_word_and_keeps_no_tag(self):
         page = {'page_nr': 0, 'text': 'Ședința aici.'}

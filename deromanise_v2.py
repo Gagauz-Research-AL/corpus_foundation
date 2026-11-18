@@ -16,6 +16,8 @@ _ROMANIAN_DIACRITICS_RE = re.compile(r'[șțȘȚ]')
 
 _MAX_EXAMPLES = 10
 
+_INFO_TAG_TYPES = {'url', 'email', 'phone'}
+
 
 def load_json(path):
     with open(path, 'r', encoding='utf-8') as f:
@@ -142,26 +144,33 @@ def drop_stale_tags(page):
     text = page.get('text', '')
     page['tags'] = [
         tag for tag in tags
-        if word_exists(text, tag.get('word', ''))
+        if (tag.get('type') in _INFO_TAG_TYPES
+            or word_exists(text, tag.get('word', '')))
     ]
 
 
 def gather_candidates(page):
     """Return distinct words to check: text words plus existing romanism tags."""
     text = page.get('text', '')
+    tags = page.get('tags', [])
+    info_tagged = {
+        tag.get('word') for tag in tags
+        if tag.get('type') in _INFO_TAG_TYPES
+    }
     candidates = []
     seen = set()
 
     for word, _, _ in iter_words_with_diacritics(text):
-        if word not in seen:
-            seen.add(word)
-            candidates.append(word)
+        if word in info_tagged or word in seen:
+            continue
+        seen.add(word)
+        candidates.append(word)
 
-    for tag in page.get('tags', []):
+    for tag in tags:
         if tag.get('type') != 'romanism':
             continue
         word = tag.get('word', '')
-        if not word or word in seen:
+        if not word or word in info_tagged or word in seen:
             continue
         if not word_exists(text, word):
             continue

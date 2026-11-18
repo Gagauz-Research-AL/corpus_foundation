@@ -223,6 +223,13 @@ class ResolveWordTests(unittest.TestCase):
         self.assertEqual(result['hyphens_before'], 7)
 
 
+class InfoTagTests(unittest.TestCase):
+    def test_url_email_and_phone_are_info_tag_types(self):
+        self.assertTrue(
+            {'url', 'email', 'phone'} <= dehyphenise_v2._INFO_TAG_TYPES
+        )
+
+
 class ProcessPageTests(unittest.TestCase):
     def process(self, page, vocab, known_hyph=None, pass_no=1):
         stats = new_stats()
@@ -332,6 +339,31 @@ class ProcessPageTests(unittest.TestCase):
             page['tags'],
             [{'word': 'PREMYER-MINISTRU', 'type': 'proper-name'}],
         )
+
+    def test_url_email_phone_tags_are_preserved_and_not_reprocessed(self):
+        tags = [
+            {'word': 'http://example.com/a-b', 'type': 'url'},
+            {'word': 'user@example.com', 'type': 'email'},
+            {'word': '022 28-18-04', 'type': 'phone'},
+        ]
+        page = {
+            'page_nr': 0,
+            'text': (
+                'http://example.com/a-b user@example.com 022 28-18-04'
+            ),
+            'tags': [dict(tag) for tag in tags],
+        }
+
+        stats, pass_stats, failed_map = self.process(page, make_vocab())
+
+        self.assertEqual(
+            page['text'],
+            'http://example.com/a-b user@example.com 022 28-18-04',
+        )
+        self.assertEqual(page['tags'], tags)
+        self.assertEqual(pass_stats['detected'], 0)
+        self.assertEqual(failed_map, {})
+        self.assertNotIn('dehyphenised_auto', page)
 
     def test_partial_join_keeps_hyphenised_tag_and_records_failure(self):
         page = {'page_nr': 2, 'text': 'premyer-minis-tru.'}

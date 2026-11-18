@@ -35,6 +35,9 @@ def new_stats():
         'transformations_applied': {},
         'tokens_kept': 0,
         'tokens_dropped': 0,
+        'url_tags': 0,
+        'email_tags': 0,
+        'phone_tags': 0,
     }
 
 
@@ -135,29 +138,32 @@ class PassesFilterTests(ExtractTextTestCase):
 class ProcessTextTests(ExtractTextTestCase):
     def test_soft_hyphen_join(self):
         stats = new_stats()
-        result = extract_text_v2.process_text('co\u00ad operate', stats)
+        result, tags = extract_text_v2.process_text('co\u00ad operate', stats)
 
         self.assertEqual(result, 'cooperate')
+        self.assertEqual(tags, [])
         self.assertEqual(stats['soft_hyphen_joins'], 1)
 
     def test_blacklist_replaces_with_space_and_collapses_horizontal_space(self):
         extract_text_v2._not_allowed_patterns = [re.compile('REMOVE ME')]
         stats = new_stats()
 
-        result = extract_text_v2.process_text(
+        result, tags = extract_text_v2.process_text(
             'alpha REMOVE ME\t beta REMOVE ME gamma', stats,
         )
 
         self.assertEqual(result, 'alpha beta gamma')
+        self.assertEqual(tags, [])
         self.assertEqual(stats['blacklist_removals']['REMOVE ME'], 2)
 
     def test_plain_substring_transformations_are_applied_in_order(self):
         extract_text_v2._transformations = [('foo', 'bar'), ('bar', 'baz')]
         stats = new_stats()
 
-        result = extract_text_v2.process_text('foo baz foo', stats)
+        result, tags = extract_text_v2.process_text('foo baz foo', stats)
 
         self.assertEqual(result, 'baz baz baz')
+        self.assertEqual(tags, [])
         self.assertEqual(stats['transformations_applied']['foo -> bar'], 2)
         self.assertEqual(stats['transformations_applied']['bar -> baz'], 2)
 
@@ -166,9 +172,10 @@ class ProcessTextTests(ExtractTextTestCase):
         extract_text_v2._allowed_patterns = []
         stats = new_stats()
 
-        result = extract_text_v2.process_text('abXcd abYcd abXcd', stats)
+        result, tags = extract_text_v2.process_text('abXcd abYcd abXcd', stats)
 
         self.assertEqual(result, '')
+        self.assertEqual(tags, [])
         self.assertEqual(stats['tokens_dropped'], 3)
         self.assertEqual(extract_text_v2._illegal_chars['X'], {'abXcd'})
         self.assertEqual(extract_text_v2._illegal_chars['Y'], {'abYcd'})
@@ -185,6 +192,123 @@ class ProcessTextTests(ExtractTextTestCase):
             buffer.getvalue(),
             "----------\nillegal group:'X':\n  'abXcd'\n",
         )
+
+    def test_urls_and_emails_are_tagged_and_exempt_from_filter(self):
+        stats = new_stats()
+
+        result, tags = extract_text_v2.process_text(
+            'site https://example.com/a?x=1#top mail user@example.com, end.',
+            stats,
+        )
+
+        self.assertIn('https://example.com/a?x=1#top', result)
+        self.assertIn('user@example.com', result)
+        self.assertEqual(
+            tags,
+            [
+                {'word': 'https://example.com/a?x=1#top', 'type': 'url'},
+                {'word': 'user@example.com', 'type': 'email'},
+            ],
+        )
+        self.assertEqual(stats['url_tags'], 1)
+        self.assertEqual(stats['email_tags'], 1)
+        self.assertEqual(stats['phone_tags'], 0)
+
+    def test_url_trailing_punctuation_is_trimmed_from_tag(self):
+        stats = new_stats()
+
+        result, tags = extract_text_v2.process_text(
+            'See (http://example.com).', stats,
+        )
+
+        self.assertIn('http://example.com', result)
+        self.assertEqual(
+            tags, [{'word': 'http://example.com', 'type': 'url'}],
+        )
+
+    def test_phone_positive_examples(self):
+        for phone in (
+            '022 28-18-04', '0298 2-49-35', '0298 22143', '022-28-18-04',
+        ):
+            with self.subTest(phone=phone):
+                stats = new_stats()
+                result, tags = extract_text_v2.process_text(
+                    f'Tel. {phone},', stats,
+                )
+
+                self.assertIn(phone, result)
+                self.assertEqual(
+                    tags, [{'word': phone, 'type': 'phone'}],
+                )
+                self.assertEqual(stats['phone_tags'], 1)
+
+    def test_phone_negative_examples(self):
+        for text in (
+            '29.10.2019',
+            '2009-2014',
+            '013-14 (848-849)',
+            '1003600086420',
+            '05-06 696-697 31',
+            '07-08 770-771 27',
+            '01-02 860-861 31',
+            'telefon televideniye telstvosu telegrama',
+        ):
+            with self.subTest(text=text):
+                result, tags = extract_text_v2.process_text(
+                    text, new_stats(),
+                )
+
+                self.assertEqual(result, text)
+                self.assertEqual(tags, [])
+
+    def test_phone_internal_whitespace_is_normalized(self):
+        stats = new_stats()
+
+        result, tags = extract_text_v2.process_text(
+            'Call 022\t28-18-04 now', stats,
+        )
+
+        self.assertEqual(
+            tags, [{'word': '022 28-18-04', 'type': 'phone'}],
+        )
+        self.assertIn('022 28-18-04', result)
+        self.assertEqual(stats['phone_tags'], 1)
+
+    def test_tags_are_deduplicated_in_insertion_order(self):
+        stats = new_stats()
+
+        _, tags = extract_text_v2.process_text(
+            'http://a.com http://a.com user@b.com user@b.com', stats,
+        )
+
+        self.assertEqual(
+            tags,
+            [
+                {'word': 'http://a.com', 'type': 'url'},
+                {'word': 'user@b.com', 'type': 'email'},
+            ],
+        )
+        self.assertEqual(stats['url_tags'], 1)
+        self.assertEqual(stats['email_tags'], 1)
+
+
+class BlacklistConfigTests(unittest.TestCase):
+    def test_url_email_and_tel_patterns_are_removed(self):
+        content = (
+            REPO_ROOT / 'extract_text_files/not_allowed_patterns.txt'
+        ).read_text(encoding='utf-8')
+        patterns = [
+            line.strip() for line in content.splitlines()
+            if line.strip() and not line.strip().startswith('//')
+        ]
+
+        for text in ('http://', 'https://', 'www\\.', 'ftp://', 'file://',
+                     '@', 'tel|fax', 'e-mail'):
+            with self.subTest(text=text):
+                self.assertFalse(
+                    any(text in pattern for pattern in patterns),
+                    msg=f'{text!r} still present in blacklist',
+                )
 
 
 class ExtractTests(ExtractTextTestCase):
@@ -268,6 +392,61 @@ class ExtractTests(ExtractTextTestCase):
         self.assertEqual(stats['skipped_pages'], 1)
         self.assertEqual(stats['soft_hyphen_joins'], 1)
         self.assertEqual(stats['unique_words'], 4)
+
+    def test_extract_page_tags_for_url_email_phone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / 'pdfs'
+            pdf_dir.mkdir()
+            (pdf_dir / 'sample.pdf').write_bytes(b'dummy')
+
+            registry_path = root / 'registry.json'
+            registry_path.write_text(json.dumps({
+                'files': [{
+                    'file_name': 'sample.pdf',
+                    'directory': str(pdf_dir),
+                    'unprocessed_pages': [],
+                }],
+            }), encoding='utf-8')
+
+            corpus_path = root / 'raw_corpus_v2.json'
+            page_text = (
+                'Contact https://example.com/a?x=1 user@example.com '
+                '022 28-18-04 telefon.'
+            )
+            client, _ = make_fake_client({'sample.pdf': [page_text]})
+
+            with mock.patch.object(
+                extract_text_v2, 'load_all_configs', lambda: None
+            ):
+                with mock.patch.object(
+                    extract_text_v2, 'pyMupdfClient', client
+                ):
+                    corpus = extract_text_v2.extract(
+                        registry_path=str(registry_path),
+                        corpus_location=str(corpus_path),
+                        quiet=True,
+                    )
+
+            page = corpus['files'][0]['pages'][0]
+
+        self.assertEqual(
+            page['tags'],
+            [
+                {'word': 'https://example.com/a?x=1', 'type': 'url'},
+                {'word': 'user@example.com', 'type': 'email'},
+                {'word': '022 28-18-04', 'type': 'phone'},
+            ],
+        )
+        self.assertIn('https://example.com/a?x=1', page['text'])
+        self.assertIn('user@example.com', page['text'])
+        self.assertIn('022 28-18-04', page['text'])
+        self.assertIn('telefon.', page['text'])
+
+        stats = corpus['metadata']['stats']['extract']
+        self.assertEqual(stats['url_tags'], 1)
+        self.assertEqual(stats['email_tags'], 1)
+        self.assertEqual(stats['phone_tags'], 1)
 
     def test_extract_missing_registry_pdf_fails_fast(self):
         with tempfile.TemporaryDirectory() as tmp:

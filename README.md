@@ -28,8 +28,8 @@ python labelstudio_export_v2.py
 
 ### Data model
 
-- **Stage 2 output** (`raw_corpus_v2.json`) is plain text: no `tags`, no page
-  `status`.
+- **Stage 2 output** (`raw_corpus_v2.json`) is plain text plus optional
+  informational `url`, `email`, and `phone` tags; no page `status`.
 - **Stage 3+ pages** keep plain text and add a `tags` array only to pages that
   have entries. Tags are per distinct word per page; `word` is the word with
   surrounding punctuation removed and always exists in `text`.
@@ -56,6 +56,9 @@ Tag shape:
 | `proper-term` | informational; capitalised hyphenated sequence preserved | no |
 | `proper-name` | informational; all-caps people/org name preserved | no |
 | `romanism` | pending; Romanian diacritics not confirmed | no |
+| `url` | informational; URL kept from Stage 2 | no |
+| `email` | informational; email address kept from Stage 2 | no |
+| `phone` | informational; phone number kept from Stage 2 | no |
 
 Fully resolved words also get a per-page `dehyphenised_auto` entry:
 
@@ -99,13 +102,17 @@ flat today.
 
 **Stage 2 — `extract_text_v2.py` (clean text).**
 Reads `registry.json` as the file list, extracts text with PyMuPDF, and writes
-plain text only (no tags, no status; rejected pages are disregarded). Cleanup:
-joins soft hyphens, applies comment-aware multiline blacklist patterns (including
-boilerplate) with a horizontal-space collapse, applies `transformations.txt` as
-ordered plain substring replacements, then keeps/drops tokens with a two-stage
-filter: allowed characters first, `allowed_patterns.txt` as fallback. Uppercase
-`Q` is allowed; `q`, `w`, and `x` are kept. Illegal characters are reported to
-the console grouped by character.
+plain text plus optional `url`/`email`/`phone` tags (no page status; rejected
+pages are disregarded). Cleanup: joins soft hyphens, applies comment-aware
+multiline blacklist patterns (boilerplate only; date-header lines are preserved)
+with a horizontal-space collapse,
+applies `transformations.txt` as ordered plain substring replacements, then
+detects URL/email/phone tags before token filtering. Tokens overlapping a tag
+span bypass the word filter, so `@`, `#`, and `=` are kept. Remaining tokens use
+a two-stage filter: allowed characters first, `allowed_patterns.txt` as fallback.
+Uppercase `Q` is allowed; `q`, `w`, and `x` are kept. Illegal characters are
+reported to the console grouped by character. Stats include `url_tags`,
+`email_tags`, and `phone_tags`.
 
 **Stage 3 — `dehyphenise_v2.py` (hyphenation).**
 Two passes with a freshly rebuilt vocabulary before each pass. Resolution
@@ -117,21 +124,25 @@ a known word, e.g. `biri-biri`) are preserved and tagged
 `hyphenated-multi-variant` when the whole-word join is also known; whole-word
 joins are committed automatically; otherwise variant matching and greedy partial
 joins are tried. Partial joins keep unresolved hyphens and remain `hyphenised`.
-Tag retargeting and `(page, word, type)` dedupe make reruns safe. Also writes
-`dehyphenised_failed_v2.json`.
+Informational `url`, `email`, and `phone` words are skipped and their tags are
+preserved through stale checks. Tag retargeting and `(page, word, type)` dedupe
+make reruns safe. Also writes `dehyphenised_failed_v2.json`.
 
 **Stage 4 — `deromanise_v2.py` (Romanian diacritics).**
 Option B whole-word verification: `ș ț Ș Ț` map to `ş ţ Ş Ţ`; a correction is
 committed only when the corrected lowercase word is already known in the corpus.
-No hyphenation logic, and `dehyphenised_auto` is **not** updated. Unverified words
-stay in the text and get a `romanism` tag (no `candidate`).
+No hyphenation logic, and `dehyphenised_auto` is **not** updated. Words carrying
+`url`, `email`, or `phone` tags are skipped and never get `romanism` tags.
+Unverified words stay in the text and get a `romanism` tag (no `candidate`).
 
 **Stage 5 — `labelstudio_export_v2.py` (export).**
 Reads Stage 4 output and emits a plain JSON task list for import into
 `/workspace/text-tagger`. Uses an inline sentence splitter (sentences never span
 pages) and whole-word tag matching (exact case first, then case-insensitive).
-Emits all tag types and all overlapping occurrences; tags that cannot be located
-are counted in console stats. No `predictions`, no `status`.
+`url`, `email`, and `phone` tags use exact substring matching so phone numbers
+with spaces are found. Emits all tag types and all overlapping occurrences; tags
+that cannot be located are counted in console stats. No `predictions`, no
+`status`.
 
 ### Config files
 
@@ -139,7 +150,7 @@ are counted in console stats. No `predictions`, no `status`.
 |------|---------|
 | `extract_text_files/allowed_chars.txt` | Valid Gagauz character set; includes uppercase `Q` and keeps `q`/`w`/`x` |
 | `extract_text_files/allowed_patterns.txt` | Fallback regex patterns when the character check fails |
-| `extract_text_files/not_allowed_patterns.txt` | Comment-aware regex blacklist (URLs, emails, boilerplate); compiled with `MULTILINE` |
+| `extract_text_files/not_allowed_patterns.txt` | Comment-aware regex blacklist (boilerplate only; date-header lines preserved; URL/email/phone text is tagged, not removed); compiled with `MULTILINE` |
 | `extract_text_files/transformations.txt` | Ordered plain-substring replacements for OCR/punctuation cleanup |
 | `dehyphenise_files/known_hyphenated_words.txt` | Dedicated external known-hyphenated-term DB, one term per line; maintained externally and currently empty |
 | `dehyphenise_files/known_hyphenated_word_patterns.txt` | Regex patterns for known hyphenated terms; comment-aware |
@@ -157,11 +168,15 @@ are counted in console stats. No `predictions`, no `status`.
 | 4 | `deromanised_corpus_v2.json` |
 | 5 | `labelstudio_import_v2.json` |
 
-### Stretch goal (not implemented)
+### URL/email/phone tagging (implemented)
 
-A future extraction enhancement may add `url` / `email` tags as metadata instead
-of only deleting those matches. This is a stretch goal for `extract_text_v2.py`
-and is not implemented.
+Stage 2 keeps URL, email, and phone text in the corpus and tags it as
+`url`, `email`, or `phone`. Detection runs after transformations and before
+token filtering; URLs/emails are trimmed of trailing punctuation and phone
+numbers are conservative (8-12 digits, spaces/dashes only). Tagged token spans
+bypass the word filter. The matching blacklist patterns (including the
+`tel|fax|e-mail|www.` whole-line deletion) are removed. Stages 3-5 preserve,
+skip, and export these tags.
 
 ---
 
