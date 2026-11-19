@@ -1,0 +1,33 @@
+FROM python:3.11-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential
+
+RUN pip install --no-cache-dir \
+    pymupdf==2.1
+
+WORKDIR /workspace
+
+# Copy the custom processor script
+COPY ../mark_files_v2.py /workspace/mark_files_v2.py
+
+COPY ../extract_text_v2.py /workspace/extract_text_v2.py
+COPY ../extract_text_files/ /workspace/extract_text_files/
+
+COPY ../dehyphenise_v2.py /workspace/dehyphenise_v2.py
+COPY ../dehyphenise_files/ /workspace/dehyphenise_files/
+
+COPY ../deromanise_v2.py /workspace/deromanise_v2.py
+COPY ../labelstudio_export_v2.py /workspace/labelstudio_export_v2.py
+
+COPY text_ingest_pipeline/run_all_scripts.sh /workspace/run_all_scripts.sh
+RUN chmod +x /workspace/run_all_scripts.sh
+
+# Persistence
+RUN mkdir -p /workspace/persistent-memory/pdfs
+COPY raw_pdfs/01_2014.pdf /workspace/persistent-memory/pdfs/
+RUN mkdir -p /workspace/persistent-memory/output
+
+#VOLUME /workspace/persistent-memory/
+
+CMD ["./run_all_scripts.sh"]

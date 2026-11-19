@@ -6,6 +6,7 @@ tagger_files/*.bin
 tagger_files/*.json
 tagger_files/*.txt
 *__pycache__*
+text_ingest_pipeline/output
 # BEGIN corpus/PDF/env purge
 *.pdf
 .env
