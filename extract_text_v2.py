@@ -102,31 +102,44 @@ def overlaps_span(start, end, spans):
                for span_start, span_end in spans)
 
 
+def absorb_same_type_tags(tags):
+    """Drop tags whose word is a strict substring of a longer same-type tag."""
+    survivors = []
+    for tag in tags:
+        absorbed = any(
+            other is not tag
+            and other['type'] == tag['type']
+            and len(other['word']) > len(tag['word'])
+            and tag['word'] in other['word']
+            for other in tags
+        )
+        if not absorbed:
+            survivors.append(tag)
+    return survivors
+
+
 def detect_tags(text, stats):
     """Detect URL/email/phone tags and the spans they occupy in text."""
     tags = []
     spans = []
     seen = set()
 
-    def emit(word, tag_type, start, end, counter):
+    def emit(word, tag_type, start, end):
         key = (word, tag_type)
         if key not in seen:
             seen.add(key)
             tags.append({'word': word, 'type': tag_type})
-            stats[counter] += 1
         spans.append((start, end))
 
     for match in _URL_RE.finditer(text):
         word = match.group().rstrip(_TAG_TRAILING_PUNCT)
         if word:
-            emit(word, 'url', match.start(), match.start() + len(word),
-                 'url_tags')
+            emit(word, 'url', match.start(), match.start() + len(word))
 
     for match in _EMAIL_RE.finditer(text):
         word = match.group().rstrip(_TAG_TRAILING_PUNCT)
         if word:
-            emit(word, 'email', match.start(), match.start() + len(word),
-                 'email_tags')
+            emit(word, 'email', match.start(), match.start() + len(word))
 
     for match in _PHONE_RE.finditer(text):
         if overlaps_span(match.start(), match.end(), spans):
@@ -136,7 +149,11 @@ def detect_tags(text, stats):
             continue
         word = re.sub(r'\s+', ' ', raw).strip()
         if word:
-            emit(word, 'phone', match.start(), match.end(), 'phone_tags')
+            emit(word, 'phone', match.start(), match.end())
+
+    tags = absorb_same_type_tags(tags)
+    for tag in tags:
+        stats[f"{tag['type']}_tags"] += 1
 
     return tags, spans
 

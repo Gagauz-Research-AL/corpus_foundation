@@ -58,18 +58,18 @@ def build_ls_tasks(project, batch):
     ls_tasks = []
     for entry in batch:
         s = project._sentences[entry["idx"]]
-        raw_text = strip_tags(s["text"])
+        data = dict(s.get("data") or {})
+        data['original'] = s["text"]
+        data['raw_text'] = s["text"]
+        data['file_name'] = s["file_name"]
+        data['page_nr'] = s["page_nr"]
+        data['sentence_index'] = s["sentence_index"]
+        data['total_sentences'] = s["total"]
+        data['file_line'] = f'{s["file_name"]} | page {s["page_nr"] + 1}'
+        data['page_line'] = f'sentence {s["sentence_index"]}/{s["total"]} ({(s["sentence_index"] / s["total"]) * 100:.0f}%)'
+        data['tags'] = s.get("tags") or data.get("tags") or []
         ls_tasks.append({
-            'data': {
-                'original': raw_text,
-                'raw_text': raw_text,
-                'file_name': s["file_name"],
-                'page_nr': s["page_nr"],
-                'sentence_index': s["sentence_index"],
-                'total_sentences': s["total"],
-                'file_line': f'{s["file_name"]} | page {s["page_nr"] + 1}',
-                'page_line': f'sentence {s["sentence_index"]}/{s["total"]} ({(s["sentence_index"] / s["total"]) * 100:.0f}%)',
-            },
+            'data': data,
             'predictions': [{
                 'result': [{'from_name': 'status', 'to_name': 'original', 'type': 'choices', 'value': {'choices': ['Accepted']}}],
                 'score': entry["score"],

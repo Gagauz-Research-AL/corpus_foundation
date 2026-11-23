@@ -4,6 +4,11 @@
 
 PDF text extraction and cleanup pipeline for building a Gagauz language word bank corpus. Extracts verified text from PDFs while separating hyphenated word candidates for downstream validation.
 
+## Repository rules for LLM agents
+
+- **NEVER push commits.** Do not run `git push`, update remotes, or publish commits/tags/releases in any way.
+- Commits stay local, and only when the human explicitly asks.
+
 ---
 
 ## V2 Pipeline (current)
@@ -107,7 +112,10 @@ pages are disregarded). Cleanup: joins soft hyphens, applies comment-aware
 multiline blacklist patterns (boilerplate only; date-header lines are preserved)
 with a horizontal-space collapse,
 applies `transformations.txt` as ordered plain substring replacements, then
-detects URL/email/phone tags before token filtering. Tokens overlapping a tag
+detects URL/email/phone tags before token filtering. Same-type absorption drops
+a shorter tag when it is a strict substring of a longer same-type tag on the same
+page; different-type tags on identical spans are kept, absorbed spans still
+bypass the word filter, and stats count surviving tags. Tokens overlapping a tag
 span bypass the word filter, so `@`, `#`, and `=` are kept. Remaining tokens use
 a two-stage filter: allowed characters first, `allowed_patterns.txt` as fallback.
 Uppercase `Q` is allowed; `q`, `w`, and `x` are kept. Illegal characters are
@@ -173,7 +181,10 @@ that cannot be located are counted in console stats. No `predictions`, no
 Stage 2 keeps URL, email, and phone text in the corpus and tags it as
 `url`, `email`, or `phone`. Detection runs after transformations and before
 token filtering; URLs/emails are trimmed of trailing punctuation and phone
-numbers are conservative (8-12 digits, spaces/dashes only). Tagged token spans
+numbers are conservative (8-12 digits, spaces/dashes only). Same-type absorption
+drops a tag whose word is a strict substring of a longer same-type tag on the
+same page; different-type tags on identical spans are kept, absorbed spans still
+bypass the word filter, and the tag stats count survivors. Tagged token spans
 bypass the word filter. The matching blacklist patterns (including the
 `tel|fax|e-mail|www.` whole-line deletion) are removed. Stages 3-5 preserve,
 skip, and export these tags.

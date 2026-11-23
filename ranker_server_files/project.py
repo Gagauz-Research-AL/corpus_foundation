@@ -62,6 +62,8 @@ class ProjectRegistry:
                 "page_nr": td.get("page_nr", 0),
                 "sentence_index": td.get("sentence_index", i + 1),
                 "total": td.get("total_sentences", 1),
+                "data": td,
+                "tags": td.get("tags") or td.get("underlines") or [],
             })
         if skipped:
             logger.info(f"[{name}] Skipped {skipped} empty tasks from import.json")

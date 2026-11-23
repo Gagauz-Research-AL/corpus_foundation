@@ -291,6 +291,42 @@ class ProcessTextTests(ExtractTextTestCase):
         self.assertEqual(stats['url_tags'], 1)
         self.assertEqual(stats['email_tags'], 1)
 
+    def test_same_type_url_containment_absorbs_shorter_tag(self):
+        stats = new_stats()
+
+        result, tags = extract_text_v2.process_text(
+            'http://anasozu http://anasozu.com/x', stats,
+        )
+
+        self.assertIn('http://anasozu ', result)
+        self.assertIn('http://anasozu.com/x', result)
+        self.assertEqual(
+            tags, [{'word': 'http://anasozu.com/x', 'type': 'url'}],
+        )
+
+    def test_different_type_identical_spans_are_not_absorbed(self):
+        tags = [
+            {'word': 'http://a.com', 'type': 'url'},
+            {'word': 'http://a.com', 'type': 'email'},
+        ]
+
+        self.assertEqual(
+            extract_text_v2.absorb_same_type_tags(tags), tags,
+        )
+
+    def test_stats_count_surviving_tags_after_absorption(self):
+        stats = new_stats()
+
+        extract_text_v2.process_text(
+            'http://anasozu http://anasozu.com/x http://anasozu.com/y '
+            'user@example.com 022 28-18-04',
+            stats,
+        )
+
+        self.assertEqual(stats['url_tags'], 2)
+        self.assertEqual(stats['email_tags'], 1)
+        self.assertEqual(stats['phone_tags'], 1)
+
 
 class BlacklistConfigTests(unittest.TestCase):
     def test_url_email_and_tel_patterns_are_removed(self):

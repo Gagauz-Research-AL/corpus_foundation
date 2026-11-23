@@ -38,8 +38,9 @@ COPY ranker_server_files/ /workspace/ranker_server_files/
 COPY tagger_files/ /workspace/tagger_files/
 
 RUN mkdir -p /workspace/ranker_projects/Default/
-COPY ../labelstudio_import.json /workspace/ranker_projects/Default/import.json
+COPY ../labelstudio_import_v2.json /workspace/ranker_projects/Default/import.json
 
+ENV RANKER_DEBUG_WORD_PERPLEXITY=true
 ENV RANKER_PROJECTS_DIR=/workspace/ranker_projects
 ENV LABEL_STUDIO_URL=http://172.17.0.1:8080
 ENV LABEL_STUDIO_API_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoicmVmcmVzaCIsImV4cCI6ODA4ODU1Mzk5NCwiaWF0IjoxNzgxMzUzOTk0LCJqdGkiOiI1NWQ3N2E1ZDUxMTE0ZTRmYTg2MjE4ZWMyMTczMWRiNiIsInVzZXJfaWQiOiIxIn0.Fo3OWFQS3PycGvzUY56h4IUoFnFAFYZIwzxgB5ENUYQ

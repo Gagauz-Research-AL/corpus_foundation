@@ -4,10 +4,11 @@ from datetime import datetime
 from flask import jsonify, request
 
 from ranker_server_files.background import start_background_rebuild
-from ranker_server_files.config import DEFAULT_BATCH_SIZE
+from ranker_server_files.config import DEBUG_WORD_PERPLEXITY, DEFAULT_BATCH_SIZE
 from ranker_server_files.dispatch import build_ls_tasks, dispatch_batch, get_next_batch, sync_dispatched
 from ranker_server_files.ls_client import label_studio
 from ranker_server_files.project import project_registry
+from tagger_files.scorer import tokenize, tokenize_morph
 from tagger_files.utils import extract_words, strip_tags
 
 logger = logging.getLogger(__name__)
@@ -102,11 +103,13 @@ def handle_webhook(project_name):
             project_registry._save_manual_tagged(project)
 
         elif curated_text:
+            tags = task.get("data", {}).get("tags") or annotation.get("tags") or []
             project.tagged_data.append({
                 "before": raw_text,
                 "tagged": curated_text,
                 "rejected": False,
                 "author": author,
+                "tags": tags,
             })
             project_registry._save_manual_tagged(project)
             project.known_words.update(extract_words(curated_text))
@@ -167,12 +170,64 @@ def handle_push(project_name):
     })
 
 
+def _word_perplexities(text, ranker):
+    """Compute per-word perplexities using the ranker's trained models."""
+    mode = "spm" if getattr(ranker, "_tokenizer", "morph") == "spm" else "morph"
+    if mode == "spm":
+        klm = getattr(ranker, "_klm", None)
+        model = getattr(ranker, "_sp", None)
+    else:
+        klm = getattr(ranker, "_klm_morph", None)
+        model = getattr(ranker, "_morfessor", None)
+
+    entries = []
+    for word in text.split():
+        tokenized = None
+        if model is not None:
+            if mode == "morph":
+                tokenized = tokenize_morph(word, model)
+            else:
+                tokenized = tokenize(word, model)
+        perplexity = None
+        if klm is not None and tokenized:
+            try:
+                perplexity = klm.perplexity(tokenized)
+            except Exception:
+                perplexity = None
+        entries.append({
+            "word": word,
+            "perplexity": perplexity,
+            "tokenized": tokenized,
+        })
+    return entries
+
+
+def format_word_perplexities(entries):
+    """Return a compact word=perplexity map."""
+    parts = []
+    for entry in entries:
+        word = str(entry.get("word", ""))
+        perplexity = entry.get("perplexity")
+        score = f"{perplexity:.2f}" if isinstance(perplexity, (int, float)) else "?"
+        parts.append(f"{word}={score}")
+    return ", ".join(parts)
+
+
 def handle_predict(project_name):
     project = project_registry.load_or_create(project_name)
     results = []
     for task in request.get_json(force=True).get("tasks", []):
         raw_text = task.get("data", {}).get("raw_text", "")
         score = project.ranker.score_sentence(raw_text, project.known_words)
+        if DEBUG_WORD_PERPLEXITY:
+            logger.info("[%s] predict sentence: %s", project_name, raw_text)
+            logger.info("[%s] predict score: %s", project_name, score)
+            entries = _word_perplexities(raw_text, project.ranker)
+            logger.info(
+                "[%s] word perplexity: %s",
+                project_name,
+                format_word_perplexities(entries),
+            )
         results.append({
             "result": [{
                 "from_name": "status", "to_name": "original",
