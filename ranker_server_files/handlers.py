@@ -17,6 +17,16 @@ if not logger.handlers:
     logger.setLevel(logging.INFO)
 
 
+def build_source(task_data):
+    return {
+        "file_name": task_data.get("file_name", ""),
+        "relative_path": task_data.get("relative_path", ""),
+        "page_nr": task_data.get("page_nr"),
+        "sentence_index": task_data.get("sentence_index"),
+        "total_sentences": task_data.get("total_sentences"),
+    }
+
+
 def handle_setup(project_name):
     project = project_registry.load_or_create(project_name)
     logger.info(f"[{project_name}] Setup: {len(project._sentences)} sentences, LS project ID: {project.config.get('ls_project_id')}")
@@ -92,23 +102,26 @@ def handle_webhook(project_name):
             project.annotated_ids.add(tid)
 
         raw_text = task.get("data", {}).get("raw_text", "")
+        source = build_source(task.get("data", {}))
 
         if status_choice == "Rejected":
             project.tagged_data.append({
-                "before": raw_text,
-                "tagged": None,
+                "original": raw_text,
+                "corrected": None,
                 "rejected": True,
                 "author": author,
+                "source": source,
             })
             project_registry._save_manual_tagged(project)
 
         elif curated_text:
             tags = task.get("data", {}).get("tags") or annotation.get("tags") or []
             project.tagged_data.append({
-                "before": raw_text,
-                "tagged": curated_text,
+                "original": raw_text,
+                "corrected": curated_text,
                 "rejected": False,
                 "author": author,
+                "source": source,
                 "tags": tags,
             })
             project_registry._save_manual_tagged(project)
@@ -123,7 +136,7 @@ def handle_webhook(project_name):
     elif action == "START_TRAINING":
         logger.info(f"[{project_name}] START_TRAINING received")
         project.ranker._tagged_texts = [
-            strip_tags(e["tagged"]) for e in project.tagged_data if e.get("tagged")
+            strip_tags(e["corrected"]) for e in project.tagged_data if e.get("corrected")
         ]
         project.ranker._train_models()
         logger.info(f"[{project_name}] Retrained on {len(project.ranker._tagged_texts)} sentences")

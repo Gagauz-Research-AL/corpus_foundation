@@ -217,15 +217,17 @@ def load_registry(registry_path):
 
 
 def build_skip_map(registry_data):
-    """Build {file_name: set(unprocessed_pages)} from registry data."""
+    """Build {relative_path: set(unprocessed_pages)} from registry data."""
     registry_map = {}
     for file_entry in registry_data['files']:
-        if 'file_name' not in file_entry:
-            raise KeyError(f"Registry entry is missing 'file_name': {file_entry!r}")
-        file_name = file_entry['file_name']
+        if 'relative_path' not in file_entry:
+            raise KeyError(
+                f"Registry entry is missing 'relative_path': {file_entry!r}"
+            )
+        relative_path = file_entry['relative_path']
         unprocessed_pages = set(file_entry.get('unprocessed_pages', []))
         if unprocessed_pages:
-            registry_map[file_name] = unprocessed_pages
+            registry_map[relative_path] = unprocessed_pages
     return registry_map
 
 
@@ -260,18 +262,21 @@ def extract(registry_path='registry.json', corpus_location='raw_corpus_v2.json',
 
     for file_entry in registry_data['files']:
         file_name = file_entry['file_name']
+        relative_path = file_entry['relative_path']
         directory = file_entry.get('directory', './raw_pdfs')
-        file_path = os.path.join(directory, file_name)
+        file_path = os.path.join(
+            directory, relative_path.replace('/', os.sep)
+        )
 
         if not os.path.exists(file_path):
             raise FileNotFoundError(
-                f"Registry lists file '{file_name}' but it does not exist at '{file_path}'"
+                f"Registry lists file '{relative_path}' but it does not exist at '{file_path}'"
             )
 
         if not quiet:
             print(f"\n=== Processing file: {file_name} ===")
 
-        skip_pages = registry_map.get(file_name)
+        skip_pages = registry_map.get(relative_path)
 
         try:
             doc = pyMupdfClient.Document(str(file_path))
@@ -280,6 +285,7 @@ def extract(registry_path='registry.json', corpus_location='raw_corpus_v2.json',
 
         file_entry_out = {
             'file_name': file_name,
+            'relative_path': relative_path,
             'pages': [],
         }
         files.append(file_entry_out)

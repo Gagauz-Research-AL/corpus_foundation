@@ -150,6 +150,7 @@ def build_tasks(corpus, stats):
 
     for file_entry in corpus.get('files', []):
         file_name = file_entry['file_name']
+        relative_path = file_entry.get('relative_path', '')
         stats['files'] += 1
 
         for page in file_entry.get('pages', []):
@@ -216,6 +217,7 @@ def build_tasks(corpus, stats):
                     'data': {
                         'raw_text': sentence,
                         'file_name': file_name,
+                        'relative_path': relative_path,
                         'page_nr': page_nr,
                         'sentence_index': sentence_index,
                         'total_sentences': total_sentences,

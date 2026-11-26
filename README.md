@@ -244,7 +244,7 @@ This is a **4-stage pipeline**:
 | `labelstudio_export.py` | Stage 5: exports corpus to Label Studio import JSON format |
 | `ranker_server.py` | Stage 5: Flask ML backend server for Label Studio (port 9090) |
 | `label_studio_golden_corpus_config.txt` | Stage 5: Label Studio labeling interface config (paste into project settings) |
-| `manual_tagged_corpus.json` | Stage 5: persisted human-curated sentences (shared by CLI tagger + server) |
+| `manual_tagged_corpus.json` | Stage 5: persisted manual reviews (approved + rejected) for the ranker server; legacy CLI tagger is not compatible |
 | `problems.txt` | Stage 5: sentences that caused scoring errors (auto-generated at runtime) |
 | `Dockerfile.ranker` | Stage 5: Docker build for the ML backend server |
 
@@ -610,19 +610,53 @@ Container contents:
 
 ### Shared State
 
-Both the CLI tagger and the Label Studio server read/write `manual_tagged_corpus.json` with the same schema, and both import `SentenceRanker` from `tagger_files/sentence_ranker.py`. They are interchangeable:
+The ranker server reads and writes a single `manual_tagged_corpus.json` containing
+both approved and rejected reviews. Records use plain text plus explicit `tags`
+and a `source` block for traceability; there is no legacy `before`/`tagged`
+schema support:
 
 ```json
 [
   {
-    "index": 0,
-    "before": "<romanism>vakținasını</romanism> vermäk ...",
-    "tagged": "vakținasını vermäk ...",
+    "original": "vakținasını vermäk ...",
+    "corrected": "vakținasını vermäk ...",
     "rejected": false,
-    "author": "user"
+    "author": "user",
+    "source": {
+      "file_name": "book.pdf",
+      "relative_path": "2014/book.pdf",
+      "page_nr": 2,
+      "sentence_index": 3,
+      "total_sentences": 12
+    },
+    "tags": [
+      {
+        "left_pos": 0,
+        "right_pos": 11,
+        "type": "romanism",
+        "candidates": [],
+        "original": "vakținasını"
+      }
+    ]
+  },
+  {
+    "original": "Broken sentence.",
+    "corrected": null,
+    "rejected": true,
+    "author": "user",
+    "source": {
+      "file_name": "book.pdf",
+      "relative_path": "2014/book.pdf",
+      "page_nr": 2,
+      "sentence_index": 4,
+      "total_sentences": 12
+    }
   }
 ]
 ```
+
+The legacy CLI `tagger.py` still writes the old `before`/`tagged` shape. Those
+records are ignored by the ranker server; the CLI is no longer interoperable.
 
 ---
 

@@ -65,9 +65,16 @@ class FindAllPdfsTests(unittest.TestCase):
             (nested / 'c.pdf').write_bytes(b'dummy')
             (nested / 'data.json').write_bytes(b'{}')
 
-            found = {Path(path).name for path in mark_files_v2.find_all_pdfs(str(root))}
+            found = {
+                relative_path: Path(file_path).name
+                for file_path, relative_path in mark_files_v2.find_all_pdfs(str(root))
+            }
 
-        self.assertEqual(found, {'a.pdf', 'B.PDF', 'c.pdf'})
+        self.assertEqual(found, {
+            'a.pdf': 'a.pdf',
+            'B.PDF': 'B.PDF',
+            'nested/c.pdf': 'c.pdf',
+        })
 
 
 class LoadSkipRegistryTests(unittest.TestCase):
@@ -184,14 +191,63 @@ class MainTests(unittest.TestCase):
         for entry in written['files']:
             self.assertEqual(
                 set(entry.keys()),
-                {'file_name', 'directory', 'unprocessed_pages'},
+                {'file_name', 'relative_path', 'directory', 'unprocessed_pages'},
             )
             self.assertEqual(entry['directory'], str(pdf_dir))
             self.assertIsInstance(entry['unprocessed_pages'], list)
 
+        self.assertEqual(by_name['a.pdf']['relative_path'], 'a.pdf')
+        self.assertEqual(by_name['b.pdf']['relative_path'], 'b.pdf')
+        self.assertEqual(by_name['c.pdf']['relative_path'], 'nested/c.pdf')
         self.assertEqual(by_name['a.pdf']['unprocessed_pages'], [])
         self.assertEqual(by_name['b.pdf']['unprocessed_pages'], [0])
         self.assertEqual(by_name['c.pdf']['unprocessed_pages'], [0])
+
+    def test_skip_lookup_is_keyed_by_relative_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / 'pdfs'
+            nested = pdf_dir / 'nested'
+            nested.mkdir(parents=True)
+            (nested / 'c.pdf').write_bytes(b'dummy')
+
+            registry_path = root / 'registry.json'
+            skip_path = root / 'skip.json'
+            client, _ = make_fake_client({'c.pdf': ['tiny']})
+
+            cases = [
+                ('c.pdf', [0]),
+                ('nested/c.pdf', []),
+            ]
+            for skip_key, expected in cases:
+                with self.subTest(skip_key=skip_key):
+                    skip_path.write_text(
+                        json.dumps({skip_key: [0]}), encoding='utf-8',
+                    )
+                    argv = [
+                        'mark_files_v2.py',
+                        '-d', str(pdf_dir),
+                        '-r', str(registry_path),
+                        '-t', '5',
+                        '-s', str(skip_path),
+                    ]
+
+                    with mock.patch.object(
+                        mark_files_v2, 'pyMupdfClient', client
+                    ):
+                        with mock.patch.object(sys, 'argv', argv):
+                            mark_files_v2.main()
+
+                    written = json.loads(
+                        registry_path.read_text(encoding='utf-8')
+                    )
+
+                    self.assertEqual(
+                        written['files'][0]['relative_path'], 'nested/c.pdf',
+                    )
+                    self.assertEqual(
+                        written['files'][0]['unprocessed_pages'], expected,
+                    )
 
     def test_main_with_no_pdfs_returns_empty_list_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -59,6 +59,7 @@ class ProjectRegistry:
                 "index": len(project._sentences),
                 "text": raw,
                 "file_name": td.get("file_name", ""),
+                "relative_path": td.get("relative_path", ""),
                 "page_nr": td.get("page_nr", 0),
                 "sentence_index": td.get("sentence_index", i + 1),
                 "total": td.get("total_sentences", 1),
@@ -106,9 +107,10 @@ class ProjectRegistry:
         known = set()
         old_texts = []
         for entry in data:
-            if entry.get("tagged"):
-                known.update(extract_words(entry["tagged"]))
-                old_texts.append(entry["tagged"])
+            corrected = entry.get("corrected")
+            if corrected:
+                known.update(extract_words(corrected))
+                old_texts.append(corrected)
         return data, known, old_texts
 
     @staticmethod

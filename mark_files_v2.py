@@ -24,23 +24,32 @@ def normalize_directory(path: str):
 def find_all_pdfs(directory: str):
     """
     Simple, side-effect free function that finds all PDFs.
-    Does NOT know about skip registry or registry file.
+
+    Returns (file_path, relative_path) pairs sorted by relative_path.
+    relative_path is POSIX-style and relative to directory, so nested
+    layouts round-trip through the registry. For flat layouts it equals
+    the basename. Does NOT know about skip registry or registry file.
     """
     pdf_files = []
     for root, dirs, files in os.walk(directory):
         dirs.sort()
         for file in sorted(files):
             if file.lower().endswith('.pdf'):
-                pdf_files.append(os.path.join(root, file))
-    pdf_files.sort()
+                file_path = os.path.join(root, file)
+                relative_path = os.path.relpath(file_path, directory)
+                relative_path = relative_path.replace(os.sep, '/')
+                pdf_files.append((file_path, relative_path))
+    pdf_files.sort(key=lambda item: item[1])
     return pdf_files
 
 
 def load_skip_registry(skip_file_path: str):
     """
     Load skip registry from JSON file.
-    Returns {file_name: set(page_numbers)}.
-    A missing skip file means no skipped pages.
+    Returns {relative_path: set(page_numbers)}.
+    Keys are POSIX paths relative to the scanned directory; for flat
+    layouts this is just the basename. A missing skip file means no
+    skipped pages.
     """
     if skip_file_path is None or not os.path.exists(skip_file_path):
         return {}
@@ -113,17 +122,18 @@ def main():
     # Process each PDF
     registry = {'files': []}
 
-    for file_path in pdf_files:
+    for file_path, relative_path in pdf_files:
         file_name = os.path.basename(file_path)
         entry = {
             'file_name': file_name,
+            'relative_path': relative_path,
             'directory': directory,
             'unprocessed_pages': []
         }
         registry['files'].append(entry)
 
-        # Get pages to skip for this file
-        file_skip_pages = skip_registry.get(file_name, set())
+        # Get pages to skip for this file (keyed by relative path)
+        file_skip_pages = skip_registry.get(relative_path, set())
 
         # Find unprocessed pages for this file
         unprocessed_list = get_unprocessed_pages(file_path, args.threshold, file_skip_pages)

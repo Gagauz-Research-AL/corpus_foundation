@@ -62,6 +62,7 @@ def build_ls_tasks(project, batch):
         data['original'] = s["text"]
         data['raw_text'] = s["text"]
         data['file_name'] = s["file_name"]
+        data['relative_path'] = s.get("relative_path") or data.get("relative_path", "")
         data['page_nr'] = s["page_nr"]
         data['sentence_index'] = s["sentence_index"]
         data['total_sentences'] = s["total"]

@@ -103,6 +103,7 @@ URL_RIGHT = URL_LEFT + len(URL)
 HYPHEN_LEFT = 0
 HYPHEN_RIGHT = 7
 FILE_NAME = "synthetic.pdf"
+RELATIVE_PATH = "nested/synthetic.pdf"
 PAGE_NR = 2
 SENTENCE_INDEX = 3
 TOTAL_SENTENCES = 7
@@ -113,6 +114,7 @@ def make_task():
         "data": {
             "raw_text": RAW_TEXT,
             "file_name": FILE_NAME,
+            "relative_path": RELATIVE_PATH,
             "page_nr": PAGE_NR,
             "sentence_index": SENTENCE_INDEX,
             "total_sentences": TOTAL_SENTENCES,
@@ -188,6 +190,7 @@ def fake_project_from_job(job):
         "index": 0,
         "text": data["raw_text"],
         "file_name": data["file_name"],
+        "relative_path": data.get("relative_path", ""),
         "page_nr": data["page_nr"],
         "sentence_index": data["sentence_index"],
         "total": data["total_sentences"],
@@ -274,8 +277,15 @@ class EndToEndAlignmentTests(unittest.TestCase):
             self.assertEqual(len(project.tagged_data), 1)
             entry = project.tagged_data[-1]
             self.assertFalse(entry["rejected"])
-            self.assertEqual(entry["before"], RAW_TEXT)
-            self.assertEqual(entry["tagged"], RAW_TEXT)
+            self.assertEqual(entry["original"], RAW_TEXT)
+            self.assertEqual(entry["corrected"], RAW_TEXT)
+            self.assertEqual(entry["source"], {
+                "file_name": FILE_NAME,
+                "relative_path": RELATIVE_PATH,
+                "page_nr": PAGE_NR,
+                "sentence_index": SENTENCE_INDEX,
+                "total_sentences": TOTAL_SENTENCES,
+            })
             self.assertEqual(entry["tags"], surviving_tags)
             self.assertEqual(
                 {tag["type"] for tag in entry["tags"]},
@@ -289,7 +299,16 @@ class EndToEndAlignmentTests(unittest.TestCase):
             self.assertNotIn("tags", rejection_payload["annotation"])
             rejected_project, _ = self._handle_webhook(rejection_payload)
             rejected_entry = rejected_project.tagged_data[-1]
+            self.assertEqual(rejected_entry["original"], RAW_TEXT)
+            self.assertIsNone(rejected_entry["corrected"])
             self.assertTrue(rejected_entry["rejected"])
+            self.assertEqual(rejected_entry["source"], {
+                "file_name": FILE_NAME,
+                "relative_path": RELATIVE_PATH,
+                "page_nr": PAGE_NR,
+                "sentence_index": SENTENCE_INDEX,
+                "total_sentences": TOTAL_SENTENCES,
+            })
             self.assertNotIn("tags", rejected_entry)
 
             # 5. Dispatch the same imported task back out; tags and coordinates survive.
@@ -303,6 +322,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
             self.assertEqual(data["tags"], task_tags)
             self.assertEqual(data["raw_text"], RAW_TEXT)
             self.assertEqual(data["file_name"], FILE_NAME)
+            self.assertEqual(data["relative_path"], RELATIVE_PATH)
             self.assertEqual(data["page_nr"], PAGE_NR)
             self.assertEqual(data["sentence_index"], SENTENCE_INDEX)
             self.assertEqual(data["total_sentences"], TOTAL_SENTENCES)

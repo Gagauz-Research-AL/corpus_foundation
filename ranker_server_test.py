@@ -90,10 +90,17 @@ def main():
         project.known_words.update(extract_words(top_text))
         project.ranker._tagged_texts.append(top_text)
         project.tagged_data.append({
-            "before": top_text,
-            "tagged": top_text,
+            "original": top_text,
+            "corrected": top_text,
             "rejected": False,
             "author": "test",
+            "source": {
+                "file_name": project._sentences[top["idx"]]["file_name"],
+                "relative_path": project._sentences[top["idx"]].get("relative_path", ""),
+                "page_nr": project._sentences[top["idx"]]["page_nr"],
+                "sentence_index": project._sentences[top["idx"]]["sentence_index"],
+                "total_sentences": project._sentences[top["idx"]]["total"],
+            },
         })
         ProjectRegistry._save_manual_tagged(project)
         project._dispatched_indices.add(top["idx"])

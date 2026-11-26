@@ -70,6 +70,7 @@ def make_fake_client(pages_by_name):
     def document(path):
         name = os.path.basename(str(path))
         doc = FakeDocument(pages_by_name[name])
+        doc.path = str(path)
         created.append(doc)
         return doc
 
@@ -359,6 +360,7 @@ class ExtractTests(ExtractTextTestCase):
             registry_path.write_text(json.dumps({
                 'files': [{
                     'file_name': 'sample.pdf',
+                    'relative_path': 'sample.pdf',
                     'directory': str(pdf_dir),
                     'unprocessed_pages': [1],
                 }],
@@ -394,8 +396,11 @@ class ExtractTests(ExtractTextTestCase):
         self.assertEqual(len(corpus['files']), 1)
 
         file_entry = corpus['files'][0]
-        self.assertEqual(set(file_entry.keys()), {'file_name', 'pages'})
+        self.assertEqual(
+            set(file_entry.keys()), {'file_name', 'relative_path', 'pages'}
+        )
         self.assertEqual(file_entry['file_name'], 'sample.pdf')
+        self.assertEqual(file_entry['relative_path'], 'sample.pdf')
         self.assertEqual(
             [page['page_nr'] for page in file_entry['pages']], [0, 2]
         )
@@ -440,6 +445,7 @@ class ExtractTests(ExtractTextTestCase):
             registry_path.write_text(json.dumps({
                 'files': [{
                     'file_name': 'sample.pdf',
+                    'relative_path': 'sample.pdf',
                     'directory': str(pdf_dir),
                     'unprocessed_pages': [],
                 }],
@@ -491,6 +497,7 @@ class ExtractTests(ExtractTextTestCase):
             registry_path.write_text(json.dumps({
                 'files': [{
                     'file_name': 'missing.pdf',
+                    'relative_path': 'missing.pdf',
                     'directory': str(root),
                     'unprocessed_pages': [],
                 }],
@@ -506,15 +513,64 @@ class ExtractTests(ExtractTextTestCase):
                         quiet=True,
                     )
 
-    def test_build_skip_map_requires_file_name(self):
+    def test_extract_resolves_nested_relative_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / 'pdfs'
+            nested = pdf_dir / 'nested'
+            nested.mkdir(parents=True)
+            (nested / 'sample.pdf').write_bytes(b'dummy')
+
+            registry_path = root / 'registry.json'
+            registry_path.write_text(json.dumps({
+                'files': [{
+                    'file_name': 'sample.pdf',
+                    'relative_path': 'nested/sample.pdf',
+                    'directory': str(pdf_dir),
+                    'unprocessed_pages': [],
+                }],
+            }), encoding='utf-8')
+
+            corpus_path = root / 'raw_corpus_v2.json'
+            client, created = make_fake_client({
+                'sample.pdf': ['Hello world.'],
+            })
+
+            with mock.patch.object(
+                extract_text_v2, 'load_all_configs', lambda: None
+            ):
+                with mock.patch.object(
+                    extract_text_v2, 'pyMupdfClient', client
+                ):
+                    corpus = extract_text_v2.extract(
+                        registry_path=str(registry_path),
+                        corpus_location=str(corpus_path),
+                        quiet=True,
+                    )
+
+        self.assertEqual(Path(created[0].path), nested / 'sample.pdf')
+        self.assertEqual(corpus['files'][0]['file_name'], 'sample.pdf')
+        self.assertEqual(
+            corpus['files'][0]['pages'][0]['text'], 'Hello world.'
+        )
+
+    def test_build_skip_map_requires_relative_path(self):
         with self.assertRaises(KeyError):
             extract_text_v2.build_skip_map({'files': [{'directory': '.'}]})
 
     def test_build_skip_map_keeps_only_non_empty_page_sets(self):
         result = extract_text_v2.build_skip_map({
             'files': [
-                {'file_name': 'a.pdf', 'unprocessed_pages': [1, 2]},
-                {'file_name': 'b.pdf', 'unprocessed_pages': []},
+                {
+                    'file_name': 'a.pdf',
+                    'relative_path': 'a.pdf',
+                    'unprocessed_pages': [1, 2],
+                },
+                {
+                    'file_name': 'b.pdf',
+                    'relative_path': 'sub/b.pdf',
+                    'unprocessed_pages': [],
+                },
             ],
         })
 

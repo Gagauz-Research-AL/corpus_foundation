@@ -100,6 +100,7 @@ class LoadOrCreateTests(unittest.TestCase):
                 "data": {
                     "raw_text": "Ana Sözü bir.",
                     "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
                     "page_nr": 2,
                     "sentence_index": 1,
                     "total_sentences": 4,
@@ -163,6 +164,7 @@ class LoadOrCreateTests(unittest.TestCase):
         self.assertEqual(sentences[0]["index"], 0)
         self.assertEqual(sentences[0]["text"], "Ana Sözü bir.")
         self.assertEqual(sentences[0]["file_name"], "book.pdf")
+        self.assertEqual(sentences[0]["relative_path"], "nested/book.pdf")
         self.assertEqual(sentences[0]["page_nr"], 2)
         self.assertEqual(sentences[0]["sentence_index"], 1)
         self.assertEqual(sentences[0]["total"], 4)
@@ -181,6 +183,51 @@ class LoadOrCreateTests(unittest.TestCase):
         self.assertEqual(sentences[2]["index"], 2)
         self.assertEqual(sentences[2]["text"], "Üçüncü.")
         self.assertEqual(sentences[2]["tags"], [])
+
+    def test_loads_corrected_manual_entries_and_ignores_legacy(self):
+        tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
+        manual = [
+            {
+                "original": "Ana Sözü bir.",
+                "corrected": "Ana Sözü bir.",
+                "rejected": False,
+                "author": "annotator",
+                "source": {"file_name": "book.pdf", "relative_path": "book.pdf"},
+                "tags": [],
+            },
+            {
+                "original": "Reddet.",
+                "corrected": None,
+                "rejected": True,
+                "author": "annotator",
+                "source": {"file_name": "book.pdf", "relative_path": "book.pdf"},
+            },
+            {
+                "original": "Legacy.",
+                "tagged": "Legacy words here.",
+                "rejected": False,
+                "author": "annotator",
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+            )
+            (project_dir / "manual_tagged_corpus.json").write_text(
+                json.dumps(manual, ensure_ascii=False), encoding="utf-8"
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp):
+                with mock.patch.object(project, "SentenceRanker", _FakeRanker):
+                    loaded = project.ProjectRegistry().load_or_create("Demo")
+
+        self.assertEqual(loaded.tagged_data, manual)
+        self.assertIn("ana", loaded.known_words)
+        self.assertNotIn("legacy", loaded.known_words)
+        self.assertEqual(loaded.ranker._tagged_texts, ["Ana Sözü bir."])
 
 
 class BuildLsTasksTests(unittest.TestCase):
@@ -206,6 +253,7 @@ class BuildLsTasksTests(unittest.TestCase):
                 "index": 0,
                 "text": "Ana Sözü bir.",
                 "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
                 "page_nr": 2,
                 "sentence_index": 3,
                 "total": 4,
@@ -213,6 +261,7 @@ class BuildLsTasksTests(unittest.TestCase):
                     "original": "stale original",
                     "raw_text": "stale raw",
                     "file_name": "stale.pdf",
+                    "relative_path": "stale/book.pdf",
                     "page_nr": 99,
                     "sentence_index": 99,
                     "total_sentences": 99,
@@ -256,6 +305,7 @@ class BuildLsTasksTests(unittest.TestCase):
         self.assertEqual(first["original"], "Ana Sözü bir.")
         self.assertEqual(first["raw_text"], "Ana Sözü bir.")
         self.assertEqual(first["file_name"], "book.pdf")
+        self.assertEqual(first["relative_path"], "nested/book.pdf")
         self.assertEqual(first["page_nr"], 2)
         self.assertEqual(first["sentence_index"], 3)
         self.assertEqual(first["total_sentences"], 4)
@@ -283,6 +333,7 @@ class BuildLsTasksTests(unittest.TestCase):
 
         second = tasks[1]["data"]
         self.assertEqual(second["raw_text"], "İkinci cümle.")
+        self.assertEqual(second["relative_path"], "")
         self.assertEqual(second["file_line"], "book.pdf | page 3")
         self.assertEqual(second["page_line"], "sentence 4/4 (100%)")
         self.assertEqual(second["tags"], data_tags)
@@ -290,6 +341,7 @@ class BuildLsTasksTests(unittest.TestCase):
 
         third = tasks[2]["data"]
         self.assertEqual(third["raw_text"], "Üçüncü.")
+        self.assertEqual(third["relative_path"], "")
         self.assertEqual(third["file_line"], "book.pdf | page 3")
         self.assertEqual(third["page_line"], "sentence 5/5 (100%)")
         self.assertEqual(third["tags"], [])
@@ -371,7 +423,15 @@ class WebhookTagTests(unittest.TestCase):
             },
             "task": {
                 "id": 7,
-                "data": {"raw_text": "Ana Sözü bir.", "tags": tags},
+                "data": {
+                    "raw_text": "Ana Sözü bir.",
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 1,
+                    "total_sentences": 4,
+                    "tags": tags,
+                },
             },
         }
 
@@ -379,9 +439,17 @@ class WebhookTagTests(unittest.TestCase):
 
         self.assertEqual(len(self.project.tagged_data), 1)
         entry = self.project.tagged_data[0]
-        self.assertEqual(entry["before"], "Ana Sözü bir.")
-        self.assertEqual(entry["tagged"], "Ana Sözü bir.")
+        self.assertEqual(entry["original"], "Ana Sözü bir.")
+        self.assertEqual(entry["corrected"], "Ana Sözü bir.")
         self.assertFalse(entry["rejected"])
+        self.assertEqual(entry["author"], "unknown")
+        self.assertEqual(entry["source"], {
+            "file_name": "book.pdf",
+            "relative_path": "nested/book.pdf",
+            "page_nr": 2,
+            "sentence_index": 1,
+            "total_sentences": 4,
+        })
         self.assertEqual(entry["tags"], tags)
         self.assertEqual(self.project.ranker._tagged_texts, ["Ana Sözü bir."])
         self.assertIn("ana", self.project.known_words)
@@ -421,6 +489,9 @@ class WebhookTagTests(unittest.TestCase):
         self._post(payload)
 
         self.assertEqual(len(self.project.tagged_data), 1)
+        self.assertEqual(
+            self.project.tagged_data[0]["corrected"], "İkinci cümle."
+        )
         self.assertEqual(self.project.tagged_data[0]["tags"], tags)
 
     def test_rejected_entry_has_no_tags(self):
@@ -444,7 +515,15 @@ class WebhookTagTests(unittest.TestCase):
             },
             "task": {
                 "id": 9,
-                "data": {"raw_text": "Reddet.", "tags": tags},
+                "data": {
+                    "raw_text": "Reddet.",
+                    "file_name": "book.pdf",
+                    "relative_path": "book.pdf",
+                    "page_nr": 3,
+                    "sentence_index": 2,
+                    "total_sentences": 5,
+                    "tags": tags,
+                },
             },
         }
 
@@ -452,7 +531,16 @@ class WebhookTagTests(unittest.TestCase):
 
         self.assertEqual(len(self.project.tagged_data), 1)
         entry = self.project.tagged_data[0]
+        self.assertEqual(entry["original"], "Reddet.")
+        self.assertIsNone(entry["corrected"])
         self.assertTrue(entry["rejected"])
+        self.assertEqual(entry["source"], {
+            "file_name": "book.pdf",
+            "relative_path": "book.pdf",
+            "page_nr": 3,
+            "sentence_index": 2,
+            "total_sentences": 5,
+        })
         self.assertNotIn("tags", entry)
         self.assertEqual(self.project.ranker._tagged_texts, [])
         self.assertEqual(self.project.known_words, set())
@@ -496,15 +584,13 @@ class WordPerplexityHelperTests(unittest.TestCase):
 
 
 class FormatWordPerplexitiesTests(unittest.TestCase):
-    def test_aligned_lines_and_missing_scores(self):
-        lines = handlers.format_word_perplexities([
+    def test_compact_map_and_missing_scores(self):
+        formatted = handlers.format_word_perplexities([
             {"word": "a", "perplexity": 1.2},
             {"word": "long", "perplexity": None},
         ])
 
-        self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0].split(), ["a", "long"])
-        self.assertEqual(lines[1].split(), ["1.20", "?"])
+        self.assertEqual(formatted, "a=1.20, long=?")
 
 
 class PredictPerplexityLoggingTests(unittest.TestCase):
@@ -533,7 +619,12 @@ class PredictPerplexityLoggingTests(unittest.TestCase):
         logged = [call.args for call in log.call_args_list]
         self.assertTrue(any("predict sentence" in args[0] for args in logged))
         self.assertTrue(any("predict score" in args[0] for args in logged))
-        self.assertTrue(any(args[0] == "[%s] %s" for args in logged))
+        self.assertTrue(any("word perplexity" in args[0] for args in logged))
+        self.assertTrue(any(
+            args[0] == "[%s] word perplexity: %s"
+            and args[2] == "this=2.50, is=?"
+            for args in logged
+        ))
 
 
 if __name__ == "__main__":
