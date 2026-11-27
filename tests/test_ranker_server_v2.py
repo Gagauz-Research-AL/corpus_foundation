@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import types
@@ -85,7 +86,8 @@ except Exception:
     sys.modules["label_studio_sdk"] = _sdk_stub
 
 
-from ranker_server_files import dispatch, handlers, project
+from ranker_server_files import config as ranker_config
+from ranker_server_files import dispatch, handlers, manual_corpus, project
 
 
 class _FakeRanker:
@@ -228,6 +230,31 @@ class LoadOrCreateTests(unittest.TestCase):
         self.assertIn("ana", loaded.known_words)
         self.assertNotIn("legacy", loaded.known_words)
         self.assertEqual(loaded.ranker._tagged_texts, ["Ana Sözü bir."])
+    def test_load_does_not_migrate_existing_duplicate_keys(self):
+        tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
+        manual = [
+            _manual_entry(corrected="First."),
+            _manual_entry(corrected="Second."),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+            )
+            (project_dir / "manual_tagged_corpus.json").write_text(
+                json.dumps(manual, ensure_ascii=False), encoding="utf-8"
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp):
+                with mock.patch.object(project, "SentenceRanker", _FakeRanker):
+                    loaded = project.ProjectRegistry().load_or_create("Demo")
+                    self.addCleanup(loaded.manual_corpus.close)
+
+        self.assertEqual(loaded.tagged_data, manual)
+        self.assertEqual(loaded.ranker._tagged_texts, ["First.", "Second."])
+
 
 
 class BuildLsTasksTests(unittest.TestCase):
@@ -381,6 +408,12 @@ class WebhookTagTests(unittest.TestCase):
     def setUp(self):
         self.project = _FakeProject()
         self.registry = _FakeRegistry(self.project)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.manual_path = Path(self.tmp.name) / "manual_tagged_corpus.json"
+        self.project.manual_corpus = manual_corpus.ManualCorpusStore(
+            self.project, self.manual_path, self.project.tagged_data,
+        )
         self.app = flask.Flask(__name__)
 
         patches = [
@@ -396,6 +429,31 @@ class WebhookTagTests(unittest.TestCase):
     def _post(self, payload):
         with self.app.test_request_context(json=payload):
             return handlers.handle_webhook("Demo")
+
+    def test_missing_coordinates_return_400_without_mutation(self):
+        payload = {
+            "action": "ANNOTATION_CREATED",
+            "annotation": {
+                "result": [
+                    {
+                        "from_name": "curated",
+                        "value": {"text": ["Ana Sözü bir."]},
+                    }
+                ]
+            },
+            "task": {
+                "id": 7,
+                "data": {"raw_text": "Ana Sözü bir."},
+            },
+        }
+
+        response = self._post(payload)
+
+        self.assertEqual(response[1], 400)
+        self.assertEqual(self.project.tagged_data, [])
+        self.assertEqual(self.project.known_words, set())
+        self.assertEqual(self.project.annotated_ids, set())
+        self.assertFalse(self.manual_path.exists())
 
     def test_curated_entry_stores_task_data_tags(self):
         tags = [
@@ -453,8 +511,10 @@ class WebhookTagTests(unittest.TestCase):
         self.assertEqual(entry["tags"], tags)
         self.assertEqual(self.project.ranker._tagged_texts, ["Ana Sözü bir."])
         self.assertIn("ana", self.project.known_words)
-        self.assertEqual(len(self.registry.saved), 1)
-        self.assertEqual(self.registry.saved[0], self.project.tagged_data)
+        self.assertEqual(
+            json.loads(self.manual_path.read_text(encoding="utf-8")),
+            self.project.tagged_data,
+        )
 
     def test_curated_entry_falls_back_to_annotation_tags(self):
         tags = [
@@ -482,7 +542,14 @@ class WebhookTagTests(unittest.TestCase):
             },
             "task": {
                 "id": 8,
-                "data": {"raw_text": "İkinci cümle."},
+                "data": {
+                    "raw_text": "İkinci cümle.",
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 2,
+                    "total_sentences": 4,
+                },
             },
         }
 
@@ -625,6 +692,368 @@ class PredictPerplexityLoggingTests(unittest.TestCase):
             and args[2] == "this=2.50, is=?"
             for args in logged
         ))
+
+
+def _manual_entry(corrected="Ana Sözü bir.", rejected=False,
+                  file_name="book.pdf", relative_path="nested/book.pdf",
+                  page_nr=2, sentence_index=1):
+    return {
+        "original": "Ana Sözü bir.",
+        "corrected": corrected,
+        "rejected": rejected,
+        "author": "annotator",
+        "source": {
+            "file_name": file_name,
+            "relative_path": relative_path,
+            "page_nr": page_nr,
+            "sentence_index": sentence_index,
+            "total_sentences": 4,
+        },
+        "tags": [],
+    }
+
+
+class _FakeTimer:
+    def __init__(self, interval, callback):
+        self.interval = interval
+        self.callback = callback
+        self.started = False
+        self.cancelled = False
+
+    def start(self):
+        self.started = True
+
+    def cancel(self):
+        self.cancelled = True
+
+
+class _FakeTimerFactory:
+    def __init__(self):
+        self.timers = []
+
+    def __call__(self, interval, callback):
+        timer = _FakeTimer(interval, callback)
+        self.timers.append(timer)
+        return timer
+
+
+class ManualCorpusIdentityTests(unittest.TestCase):
+    def test_identity_normalizes_strings_and_numeric_coordinates(self):
+        self.assertEqual(
+            manual_corpus.require_identity_key({
+                "file_name": " book.pdf ",
+                "relative_path": " nested/book.pdf ",
+                "page_nr": "02",
+                "sentence_index": 3,
+            }),
+            ("book.pdf", "nested/book.pdf", "2", "3"),
+        )
+
+    def test_identity_rejects_missing_empty_and_non_numeric_coordinates(self):
+        valid = {
+            "file_name": "book.pdf",
+            "relative_path": "nested/book.pdf",
+            "page_nr": 2,
+            "sentence_index": 1,
+        }
+        cases = [
+            {**valid, "file_name": ""},
+            {**valid, "relative_path": ""},
+            {**valid, "page_nr": None},
+            {**valid, "page_nr": True},
+            {**valid, "page_nr": "two"},
+            {**valid, "sentence_index": "1.5"},
+            {key: value for key, value in valid.items() if key != "relative_path"},
+        ]
+        for source in cases:
+            with self.subTest(source=source):
+                with self.assertRaises(manual_corpus.InvalidManualCorpusRecord):
+                    manual_corpus.require_identity_key(source)
+                self.assertIsNone(manual_corpus.identity_key({"source": source}))
+
+
+class ManualCorpusStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "manual_tagged_corpus.json"
+        self.project = _FakeProject()
+
+    def _store(self, **kwargs):
+        store = manual_corpus.ManualCorpusStore(
+            self.project, self.path, self.project.tagged_data, **kwargs,
+        )
+        self.addCleanup(store.close)
+        return store
+
+    def test_upsert_replaces_approve_reject_transitions_and_refreshes_caches(self):
+        store = self._store()
+
+        store.upsert(_manual_entry(corrected="First sentence."))
+        self.assertEqual(len(self.project.tagged_data), 1)
+        self.assertEqual(self.project.ranker._tagged_texts, ["First sentence."])
+        self.assertIn("first", self.project.known_words)
+
+        store.upsert(_manual_entry(corrected="Second sentence."))
+        self.assertEqual(len(self.project.tagged_data), 1)
+        self.assertEqual(self.project.tagged_data[0]["corrected"], "Second sentence.")
+        self.assertEqual(self.project.ranker._tagged_texts, ["Second sentence."])
+        self.assertNotIn("first", self.project.known_words)
+        self.assertIn("second", self.project.known_words)
+
+        store.upsert(_manual_entry(corrected=None, rejected=True))
+        self.assertEqual(len(self.project.tagged_data), 1)
+        self.assertTrue(self.project.tagged_data[0]["rejected"])
+        self.assertEqual(self.project.ranker._tagged_texts, [])
+        self.assertEqual(self.project.known_words, set())
+
+        store.upsert(_manual_entry(corrected="Third sentence."))
+        self.assertEqual(len(self.project.tagged_data), 1)
+        self.assertFalse(self.project.tagged_data[0]["rejected"])
+        self.assertEqual(self.project.ranker._tagged_texts, ["Third sentence."])
+        self.assertEqual(self.project.known_words, {"third", "sentence"})
+
+        on_disk = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(on_disk, self.project.tagged_data)
+        self.assertEqual(
+            sorted(path.name for path in Path(self.tmp.name).iterdir()),
+            [self.path.name],
+        )
+
+    def test_upsert_replaces_all_matching_duplicates_but_leaves_other_keys(self):
+        duplicate_one = _manual_entry(corrected="Old one.")
+        duplicate_two = _manual_entry(corrected="Old two.")
+        other = _manual_entry(
+            corrected="Other.", file_name="other.pdf", sentence_index=9,
+        )
+        self.project.tagged_data.extend([duplicate_one, other, duplicate_two])
+        store = self._store()
+
+        replacement = _manual_entry(corrected="Replacement.")
+        store.upsert(replacement)
+
+        self.assertEqual(len(self.project.tagged_data), 2)
+        self.assertEqual(
+            [entry["corrected"] for entry in self.project.tagged_data],
+            ["Other.", "Replacement."],
+        )
+        self.assertEqual(self.project.ranker._tagged_texts, ["Other.", "Replacement."])
+        self.assertNotIn("old", self.project.known_words)
+
+    def test_invalid_incoming_record_does_not_mutate_memory_or_disk(self):
+        store = self._store()
+        before = list(self.project.tagged_data)
+
+        with self.assertRaises(manual_corpus.InvalidManualCorpusRecord):
+            store.upsert({
+                "original": "Missing coordinates.",
+                "corrected": "Missing coordinates.",
+                "rejected": False,
+                "author": "annotator",
+                "source": {"file_name": "book.pdf"},
+            })
+
+        self.assertEqual(self.project.tagged_data, before)
+        self.assertEqual(self.project.known_words, set())
+        self.assertFalse(self.path.exists())
+
+    def test_failed_immediate_write_does_not_mutate_memory_or_caches(self):
+        store = self._store()
+
+        with mock.patch.object(
+            manual_corpus, "atomic_write_json", side_effect=OSError("disk full"),
+        ):
+            with self.assertRaises(OSError):
+                store.upsert(_manual_entry(corrected="First sentence."))
+
+        self.assertEqual(self.project.tagged_data, [])
+        self.assertEqual(self.project.known_words, set())
+        self.assertEqual(self.project.ranker._tagged_texts, [])
+
+    def test_buffered_mode_acks_in_memory_then_flushes_on_fixed_tick(self):
+        factory = _FakeTimerFactory()
+        store = self._store(
+            buffered_mode=True, flush_seconds=7, timer_factory=factory,
+        )
+
+        store.upsert(_manual_entry(corrected="First sentence."))
+
+        self.assertFalse(self.path.exists())
+        self.assertEqual(len(factory.timers), 1)
+        self.assertEqual(factory.timers[0].interval, 7)
+        self.assertTrue(factory.timers[0].started)
+        self.assertTrue(store._flusher.hasPendingChanges)
+        self.assertEqual(self.project.ranker._tagged_texts, ["First sentence."])
+
+        factory.timers[0].callback()
+
+        self.assertTrue(self.path.exists())
+        self.assertFalse(store._flusher.hasPendingChanges)
+        self.assertEqual(len(factory.timers), 2)
+        self.assertTrue(factory.timers[1].started)
+
+        with mock.patch.object(manual_corpus, "atomic_write_json") as write:
+            factory.timers[1].callback()
+        write.assert_not_called()
+        self.assertEqual(len(factory.timers), 3)
+
+        store.close()
+        self.assertTrue(factory.timers[2].cancelled)
+
+    def test_buffered_close_flushes_pending_changes(self):
+        factory = _FakeTimerFactory()
+        store = self._store(
+            buffered_mode=True, flush_seconds=7, timer_factory=factory,
+        )
+        store.upsert(_manual_entry(corrected="Pending sentence."))
+
+        store.close()
+
+        self.assertTrue(self.path.exists())
+        self.assertTrue(factory.timers[0].cancelled)
+        self.assertFalse(store._flusher.hasPendingChanges)
+        self.assertEqual(
+            json.loads(self.path.read_text(encoding="utf-8")),
+            self.project.tagged_data,
+        )
+
+    def test_failed_buffered_flush_keeps_changes_pending_for_retry(self):
+        factory = _FakeTimerFactory()
+        store = self._store(
+            buffered_mode=True, flush_seconds=7, timer_factory=factory,
+        )
+        store.upsert(_manual_entry(corrected="Pending sentence."))
+
+        with mock.patch.object(
+            manual_corpus, "atomic_write_json", side_effect=OSError("disk full"),
+        ):
+            with self.assertLogs(manual_corpus.logger, level="ERROR"):
+                factory.timers[0].callback()
+
+        self.assertTrue(store._flusher.hasPendingChanges)
+        self.assertEqual(len(factory.timers), 2)
+        self.assertFalse(self.path.exists())
+
+        factory.timers[1].callback()
+        self.assertFalse(store._flusher.hasPendingChanges)
+        self.assertTrue(self.path.exists())
+        store.close()
+
+
+class ManualCorpusConfigTests(unittest.TestCase):
+    def test_bool_env_parser_accepts_explicit_values_and_default(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(ranker_config._parse_bool_env("MODE", False))
+        for raw in ("1", "true", "YES", "on"):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"MODE": raw}, clear=True):
+                    self.assertTrue(ranker_config._parse_bool_env("MODE", False))
+        for raw in ("0", "false", "NO", "off"):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"MODE": raw}, clear=True):
+                    self.assertFalse(ranker_config._parse_bool_env("MODE", True))
+
+    def test_bool_env_parser_rejects_invalid_values(self):
+        for raw in ("", "maybe", "2"):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"MODE": raw}, clear=True):
+                    with self.assertRaises(ValueError):
+                        ranker_config._parse_bool_env("MODE", False)
+
+    def test_positive_int_env_parser_rejects_invalid_values(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(ranker_config._parse_positive_int_env("SECONDS", 60), 60)
+        with mock.patch.dict(os.environ, {"SECONDS": "15"}, clear=True):
+            self.assertEqual(ranker_config._parse_positive_int_env("SECONDS", 60), 15)
+        for raw in ("", "0", "-1", "1.5", "abc"):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"SECONDS": raw}, clear=True):
+                    with self.assertRaises(ValueError):
+                        ranker_config._parse_positive_int_env("SECONDS", 60)
+
+
+
+
+class PushAutoSetupTests(unittest.TestCase):
+    def _project(self, ls_project_id=None):
+        project = _FakeProject()
+        project.config["ls_project_id"] = ls_project_id
+        project._dispatched_indices = set()
+        project._sentences = [{"index": 0, "text": "Ana Sözü bir."}]
+        return project
+
+    def test_push_without_setup_configures_project_then_pushes(self):
+        project = self._project()
+        registry = _FakeRegistry(project)
+        app = flask.Flask(__name__)
+        import_tasks = mock.Mock()
+        fake_ls = types.SimpleNamespace(
+            projects=types.SimpleNamespace(import_tasks=import_tasks),
+        )
+
+        with mock.patch.object(handlers, "project_registry", registry),              mock.patch.object(handlers, "sync_dispatched") as sync,              mock.patch.object(handlers, "dispatch_batch") as dispatch,              mock.patch.object(handlers, "get_next_batch", return_value=[
+                 {"idx": 0, "score": 1.0},
+             ]) as next_batch,              mock.patch.object(handlers, "build_ls_tasks", return_value=[
+                 {"data": {"raw_text": "Ana Sözü bir."}},
+             ]),              mock.patch.object(handlers.label_studio, "instance", return_value=fake_ls),              mock.patch.object(handlers, "jsonify", side_effect=lambda value: value):
+            with app.test_request_context(json={"project": "1"}):
+                response = handlers.handle_push("Demo")
+
+        self.assertEqual(response["result"], "ok")
+        self.assertEqual(project.config["ls_project_id"], "1")
+        self.assertTrue(project.config["created_at"])
+        sync.assert_called_once_with(project)
+        dispatch.assert_not_called()
+        next_batch.assert_called_once_with(project, 1)
+        import_tasks.assert_called_once_with(
+            id=1, request=[{"data": {"raw_text": "Ana Sözü bir."}}],
+        )
+        self.assertEqual(project._dispatched_indices, {0})
+
+    def test_push_without_setup_returns_push_error_when_project_id_missing(self):
+        project = self._project()
+        registry = _FakeRegistry(project)
+        app = flask.Flask(__name__)
+        import_tasks = mock.Mock()
+        fake_ls = types.SimpleNamespace(
+            projects=types.SimpleNamespace(import_tasks=import_tasks),
+        )
+
+        with mock.patch.object(handlers, "project_registry", registry),              mock.patch.object(handlers, "sync_dispatched"),              mock.patch.object(handlers, "dispatch_batch") as dispatch,              mock.patch.object(handlers.label_studio, "instance", return_value=fake_ls),              mock.patch.object(handlers, "jsonify", side_effect=lambda value: value):
+            with app.test_request_context(json={}):
+                response = handlers.handle_push("Demo")
+
+        self.assertEqual(response[1], 400)
+        self.assertEqual(response[0]["result"], "error")
+        self.assertEqual(response[0]["message"], "No LS project ID configured")
+        self.assertIsNone(project.config["ls_project_id"])
+        dispatch.assert_not_called()
+        import_tasks.assert_not_called()
+
+    def test_push_with_existing_setup_does_not_reconfigure(self):
+        project = self._project(ls_project_id="7")
+        registry = _FakeRegistry(project)
+        app = flask.Flask(__name__)
+        import_tasks = mock.Mock()
+        fake_ls = types.SimpleNamespace(
+            projects=types.SimpleNamespace(import_tasks=import_tasks),
+        )
+
+        with mock.patch.object(handlers, "project_registry", registry),              mock.patch.object(handlers, "sync_dispatched") as sync,              mock.patch.object(handlers, "_configure_project") as configure,              mock.patch.object(handlers, "get_next_batch", return_value=[
+                 {"idx": 0, "score": 1.0},
+             ]),              mock.patch.object(handlers, "build_ls_tasks", return_value=[
+                 {"data": {"raw_text": "Ana Sözü bir."}},
+             ]),              mock.patch.object(handlers.label_studio, "instance", return_value=fake_ls),              mock.patch.object(handlers, "jsonify", side_effect=lambda value: value):
+            with app.test_request_context(json={"project": "1"}):
+                response = handlers.handle_push("Demo")
+
+        self.assertEqual(response["result"], "ok")
+        configure.assert_not_called()
+        sync.assert_called_once_with(project)
+        import_tasks.assert_called_once()
+        self.assertEqual(import_tasks.call_args.kwargs["id"], 7)
+
+
 
 
 if __name__ == "__main__":

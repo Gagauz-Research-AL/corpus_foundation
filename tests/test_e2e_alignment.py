@@ -91,7 +91,7 @@ except Exception:
 import backlog as text_tagger_backlog
 import server as text_tagger_server
 
-from ranker_server_files import dispatch, handlers
+from ranker_server_files import dispatch, handlers, manual_corpus
 
 
 RAW_TEXT = "AAA-BBB xxx http://example.com/x"
@@ -201,8 +201,11 @@ def fake_project_from_job(job):
 
 
 class EndToEndAlignmentTests(unittest.TestCase):
-    def _handle_webhook(self, payload):
+    def _handle_webhook(self, payload, manual_path):
         project = _FakeProject()
+        project.manual_corpus = manual_corpus.ManualCorpusStore(
+            project, manual_path, project.tagged_data,
+        )
         registry = _FakeRegistry(project)
         with mock.patch.object(handlers, "project_registry", registry), \
                 mock.patch.object(handlers, "sync_dispatched"), \
@@ -273,7 +276,8 @@ class EndToEndAlignmentTests(unittest.TestCase):
             self.assertEqual(payload["task"]["data"]["raw_text"], RAW_TEXT)
 
             # 4. Feed the webhook to the ranker; accepted tags are stored.
-            project, registry = self._handle_webhook(payload)
+            manual_path = Path(tmp) / "manual_approved.json"
+            project, registry = self._handle_webhook(payload, manual_path)
             self.assertEqual(len(project.tagged_data), 1)
             entry = project.tagged_data[-1]
             self.assertFalse(entry["rejected"])
@@ -291,13 +295,19 @@ class EndToEndAlignmentTests(unittest.TestCase):
                 {tag["type"] for tag in entry["tags"]},
                 {"proper-name", "url"},
             )
-            self.assertEqual(registry.saved[-1], project.tagged_data)
+            self.assertEqual(
+                json.loads(manual_path.read_text(encoding="utf-8")),
+                project.tagged_data,
+            )
 
             # 4b. Reject case carries no tags through to the ranker.
             rejection_payload = text_tagger_server.build_rejection_payload(job)
             self.assertNotIn("tags", rejection_payload["task"]["data"])
             self.assertNotIn("tags", rejection_payload["annotation"])
-            rejected_project, _ = self._handle_webhook(rejection_payload)
+            rejected_path = Path(tmp) / "manual_rejected.json"
+            rejected_project, _ = self._handle_webhook(
+                rejection_payload, rejected_path,
+            )
             rejected_entry = rejected_project.tagged_data[-1]
             self.assertEqual(rejected_entry["original"], RAW_TEXT)
             self.assertIsNone(rejected_entry["corrected"])

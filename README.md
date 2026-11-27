@@ -561,7 +561,7 @@ python3 ranker_server.py
 | `/health` | GET | Label Studio connectivity check |
 | `/setup` | POST | Load project, sync with Label Studio (mark already-dispatched tasks) |
 | `/webhook` | POST | Receive LS annotations, persist, trigger retraining, dispatch next batch |
-| `/push` | POST | Manually dispatch one sentence with prediction score (for stuck scenarios) |
+| `/push` | POST | Dispatch one sentence; initializes project setup from `{"project": ...}` when no LS project ID is configured |
 | `/predict` | POST | Return prediction scores for a batch of tasks (LS ML backend) |
 | `/debug/<int:project_id>` | GET | Debug endpoint to test LS SDK connectivity and task CRUD |
 
@@ -573,6 +573,8 @@ python3 ranker_server.py
 | `LABEL_STUDIO_API_KEY` | `""` | Label Studio API key for SDK authentication |
 | `RANKER_PORT` | `9090` | Server listen port |
 | `RANKER_PROJECTS_DIR` | `ranker_projects` | Directory containing per-project config and data |
+| `RANKER_MANUAL_CORPUS_BUFFERED_MODE` | `false` | Buffer manual-corpus writes in memory and flush on a fixed interval; intended for development only |
+| `RANKER_MANUAL_CORPUS_FLUSH_SECONDS` | `60` | Positive flush interval for buffered mode; invalid values fail startup |
 
 **Setup in Label Studio:**
 - Settings → Machine Learning → Add Model → `http://localhost:9090`
@@ -654,6 +656,21 @@ schema support:
   }
 ]
 ```
+
+Records are identified by `(source.file_name, source.relative_path,
+source.page_nr, source.sentence_index)`. A repeated approval or rejection replaces
+every matching record instead of appending a duplicate; the latest submission wins
+regardless of approved/rejected state. Existing files are loaded as-is and are not
+migrated at startup. Incoming records with missing or empty coordinates are
+rejected with HTTP 400 before memory, disk, or training caches are changed.
+
+Immediate mode is the default: the webhook acknowledges success only after an
+atomic write (`fsync` + `os.replace` + directory `fsync`) is durable. Buffered
+development mode commits to memory first, acknowledges immediately, and flushes
+only when changes are pending on the configured tick; shutdown also flushes.
+After each upsert, `known_words` and `ranker._tagged_texts` are rebuilt from the
+resulting record list so approve→reject and reject→approve transitions stay
+consistent.
 
 The legacy CLI `tagger.py` still writes the old `before`/`tagged` shape. Those
 records are ignored by the ranker server; the CLI is no longer interoperable.

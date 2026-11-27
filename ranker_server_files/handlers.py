@@ -7,9 +7,10 @@ from ranker_server_files.background import start_background_rebuild
 from ranker_server_files.config import DEBUG_WORD_PERPLEXITY, DEFAULT_BATCH_SIZE
 from ranker_server_files.dispatch import build_ls_tasks, dispatch_batch, get_next_batch, sync_dispatched
 from ranker_server_files.ls_client import label_studio
+from ranker_server_files.manual_corpus import InvalidManualCorpusRecord
 from ranker_server_files.project import project_registry
 from tagger_files.scorer import tokenize, tokenize_morph
-from tagger_files.utils import extract_words, strip_tags
+from tagger_files.utils import strip_tags
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -25,6 +26,37 @@ def build_source(task_data):
         "sentence_index": task_data.get("sentence_index"),
         "total_sentences": task_data.get("total_sentences"),
     }
+
+
+def _persist_manual_entry(project, entry):
+    """Upsert one reviewed record or return an HTTP error response."""
+    try:
+        project.manual_corpus.upsert(entry)
+    except InvalidManualCorpusRecord as error:
+        logger.error("[%s] Invalid manual corpus record: %s", project.name, error)
+        return jsonify({"result": "error", "message": str(error)}), 400
+    except Exception as error:
+        logger.exception("[%s] Could not persist manual corpus record", project.name)
+        return jsonify({"result": "error", "message": str(error)}), 500
+    return None
+
+
+def _configure_project(project_name, project, data, dispatch):
+    """Apply the setup initialization used by /setup and /push."""
+    ls_id = label_studio.extract_project_id(data)
+    if ls_id:
+        project.config["ls_project_id"] = ls_id
+        if not project.config.get("created_at"):
+            project.config["created_at"] = datetime.utcnow().isoformat()
+        project_registry._save_config(project)
+        logger.info(f"[{project_name}] LS project ID extracted: {ls_id}")
+    else:
+        logger.info(f"[{project_name}] WARNING: could not extract LS project ID from request body")
+
+    sync_dispatched(project)
+    if dispatch and len(project._dispatched_indices) == 0:
+        dispatch_batch(project)
+    return ls_id
 
 
 def handle_setup(project_name):
@@ -45,19 +77,7 @@ def handle_setup(project_name):
         return jsonify({"ok": True})
 
     data = request.get_json(force=True)
-    ls_id = label_studio.extract_project_id(data)
-    if ls_id:
-        project.config["ls_project_id"] = ls_id
-        if not project.config.get("created_at"):
-            project.config["created_at"] = datetime.utcnow().isoformat()
-        project_registry._save_config(project)
-        logger.info(f"[{project_name}] LS project ID extracted: {ls_id}")
-    else:
-        logger.info(f"[{project_name}] WARNING: could not extract LS project ID from request body")
-
-    sync_dispatched(project)
-    if len(project._dispatched_indices) == 0:
-        dispatch_batch(project)
+    _configure_project(project_name, project, data, dispatch=True)
     return jsonify({"model_version": "ranker_v1"})
 
 
@@ -98,35 +118,38 @@ def handle_webhook(project_name):
             elif r.get("from_name") == "status":
                 status_choice = r.get("value", {}).get("choices", [None])[0]
 
-        if tid is not None:
-            project.annotated_ids.add(tid)
-
         raw_text = task.get("data", {}).get("raw_text", "")
         source = build_source(task.get("data", {}))
 
         if status_choice == "Rejected":
-            project.tagged_data.append({
+            entry = {
                 "original": raw_text,
                 "corrected": None,
                 "rejected": True,
                 "author": author,
                 "source": source,
-            })
-            project_registry._save_manual_tagged(project)
+            }
+            error = _persist_manual_entry(project, entry)
+            if error is not None:
+                return error
+            if tid is not None:
+                project.annotated_ids.add(tid)
 
         elif curated_text:
             tags = task.get("data", {}).get("tags") or annotation.get("tags") or []
-            project.tagged_data.append({
+            entry = {
                 "original": raw_text,
                 "corrected": curated_text,
                 "rejected": False,
                 "author": author,
                 "source": source,
                 "tags": tags,
-            })
-            project_registry._save_manual_tagged(project)
-            project.known_words.update(extract_words(curated_text))
-            project.ranker._tagged_texts.append(strip_tags(curated_text))
+            }
+            error = _persist_manual_entry(project, entry)
+            if error is not None:
+                return error
+            if tid is not None:
+                project.annotated_ids.add(tid)
 
             if len(project.tagged_data) % project.config.get("batch_size", DEFAULT_BATCH_SIZE) == 0:
                 sync_dispatched(project)
@@ -155,10 +178,20 @@ def handle_push(project_name):
     logger.info(f"[{project_name}] /push called")
 
     ls_id = project.config.get("ls_project_id")
+    configured_here = False
+    if not ls_id:
+        try:
+            data = request.get_json(force=True) or {}
+        except Exception:
+            data = {}
+        ls_id = _configure_project(project_name, project, data, dispatch=False)
+        configured_here = bool(ls_id)
+
     if not ls_id:
         return jsonify({"result": "error", "message": "No LS project ID configured"}), 400
 
-    sync_dispatched(project)
+    if not configured_here:
+        sync_dispatched(project)
     batch = get_next_batch(project, 1)
     if not batch:
         return jsonify({"result": "ok", "message": "No undispatched sentences remaining"})

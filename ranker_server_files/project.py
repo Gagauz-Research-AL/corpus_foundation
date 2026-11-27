@@ -5,7 +5,17 @@ import os
 from tagger_files.sentence_ranker import SentenceRanker
 from tagger_files.utils import extract_words, strip_tags
 
-from ranker_server_files.config import DEFAULT_BATCH_SIZE, RANKER_PROJECTS_DIR
+from ranker_server_files.config import (
+    DEFAULT_BATCH_SIZE,
+    MANUAL_CORPUS_BUFFERED_MODE,
+    MANUAL_CORPUS_FLUSH_SECONDS,
+    RANKER_PROJECTS_DIR,
+)
+from ranker_server_files.manual_corpus import (
+    ManualCorpusStore,
+    atomic_write_json,
+    register_atexit_flush,
+)
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -80,6 +90,14 @@ class ProjectRegistry:
         project.tagged_data, known, old_texts = self._load_manual_tagged(project)
         project.known_words.update(known)
         project.ranker._tagged_texts = [strip_tags(t) for t in old_texts]
+        project.manual_corpus = ManualCorpusStore(
+            project,
+            project.manual_path,
+            project.tagged_data,
+            buffered_mode=MANUAL_CORPUS_BUFFERED_MODE,
+            flush_seconds=MANUAL_CORPUS_FLUSH_SECONDS,
+        )
+        register_atexit_flush(project.manual_corpus)
 
         self._projects[name] = project
         return project
@@ -115,9 +133,7 @@ class ProjectRegistry:
 
     @staticmethod
     def _save_manual_tagged(project):
-        os.makedirs(project.base, exist_ok=True)
-        with open(project.manual_path, 'w', encoding='utf-8') as f:
-            json.dump(project.tagged_data, f, ensure_ascii=False, indent=2)
+        atomic_write_json(project.manual_path, project.tagged_data)
 
 
 project_registry = ProjectRegistry()
