@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import threading
 
 from tagger_files.sentence_ranker import SentenceRanker
 from tagger_files.utils import extract_words, strip_tags
@@ -14,7 +15,11 @@ from ranker_server_files.config import (
 from ranker_server_files.manual_corpus import (
     ManualCorpusStore,
     atomic_write_json,
+    identity_key,
+    import_identity_keys,
+    is_approved_entry,
     register_atexit_flush,
+    validate_approved_entries,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,7 +37,12 @@ class ProjectState:
         self.manual_path = os.path.join(self.base, "manual_tagged_corpus.json")
         self.models_dir = os.path.join(self.base, "models")
 
-        self.config = {"ls_project_id": None, "batch_size": DEFAULT_BATCH_SIZE, "created_at": ""}
+        self.config = {
+            "ls_project_id": None,
+            "batch_size": DEFAULT_BATCH_SIZE,
+            "created_at": "",
+            "model_phase": "bootstrap",
+        }
         self.ranker = None
         self.known_words = set()
         self.tagged_data = []
@@ -41,7 +51,113 @@ class ProjectState:
         self._dispatched_indices = set()
         self._cached_scores = []
         self._rebuilding = False
+        self._initial_training_started = False
+        self._initial_training_lock = threading.Lock()
         self.crashing_path = os.path.join(self.base, "crashing_sentences.txt")
+        self._dataset_revision = 0
+        self._trained_revision = 0
+        self._revision_lock = threading.Lock()
+        self._import_identities_cache = None
+
+    @property
+    def dataset_revision(self):
+        with self._revision_lock:
+            return self._dataset_revision
+
+    @property
+    def trained_revision(self):
+        with self._revision_lock:
+            return self._trained_revision
+
+    @property
+    def needs_retrain(self):
+        with self._revision_lock:
+            return self._dataset_revision > self._trained_revision
+
+    def mark_dataset_changed(self):
+        with self._revision_lock:
+            self._dataset_revision += 1
+            return self._dataset_revision
+
+    def mark_dataset_trained(self, revision=None):
+        with self._revision_lock:
+            if revision is None:
+                revision = self._dataset_revision
+            self._trained_revision = revision
+            return self._trained_revision
+
+    def begin_initial_training(self):
+        with self._initial_training_lock:
+            if self._initial_training_started:
+                return False
+            self._initial_training_started = True
+            return True
+
+    @property
+    def model_phase(self):
+        return self.config.get("model_phase", "bootstrap")
+
+    def set_model_phase(self, phase):
+        if phase not in {"bootstrap", "approved_only"}:
+            raise ValueError(f"unknown model phase: {phase!r}")
+        if self.model_phase == phase:
+            return
+        self.config["model_phase"] = phase
+        atomic_write_json(self.config_path, self.config)
+
+    def import_identities(self):
+        return import_identity_keys(self)
+
+    def validate_approved_entries(self, entries=None):
+        validate_approved_entries(self, entries)
+
+    def all_import_reviewed(self):
+        import_keys = self.import_identities()
+        if not import_keys:
+            return False
+        reviewed_keys = {
+            key for key in (identity_key(entry) for entry in self.tagged_data)
+            if key is not None
+        }
+        return import_keys.issubset(reviewed_keys)
+
+    def approved_texts(self):
+        texts = []
+        for entry in self.tagged_data:
+            if not is_approved_entry(entry):
+                continue
+            clean = strip_tags(entry["corrected"])
+            if clean.strip():
+                texts.append(clean)
+        return texts
+
+    def tokenizer_texts(self):
+        approved_by_key = {}
+        for entry in self.tagged_data:
+            if not is_approved_entry(entry):
+                continue
+            key = identity_key(entry)
+            if key is not None:
+                approved_by_key[key] = strip_tags(entry["corrected"])
+
+        texts = []
+        override_count = 0
+        for sentence in self._sentences:
+            key = identity_key(sentence)
+            if key is not None and key in approved_by_key:
+                clean = approved_by_key[key]
+                override_count += 1
+            else:
+                clean = strip_tags(sentence.get("text", ""))
+            if clean.strip():
+                texts.append(clean)
+
+        logger.info(
+            "[%s] Tokenizer corpus: %s import sentences, %s approved overrides, "
+            "%s training sentences",
+            self.name, len(self._sentences), override_count, len(texts),
+        )
+        return texts
 
 
 class ProjectRegistry:
@@ -86,6 +202,9 @@ class ProjectRegistry:
             retrain_every=project.config.get("batch_size", DEFAULT_BATCH_SIZE),
             models_dir=project.models_dir,
         )
+        load_models = getattr(project.ranker, "load_persisted_models", None)
+        if load_models is not None:
+            load_models()
 
         project.tagged_data, known, old_texts = self._load_manual_tagged(project)
         project.known_words.update(known)
@@ -100,6 +219,9 @@ class ProjectRegistry:
         register_atexit_flush(project.manual_corpus)
 
         self._projects[name] = project
+        if project.begin_initial_training():
+            from ranker_server_files.background import start_background_rebuild
+            start_background_rebuild(project)
         return project
 
     @staticmethod
@@ -107,8 +229,15 @@ class ProjectRegistry:
         path = os.path.join(RANKER_PROJECTS_DIR, name, "config.json")
         if os.path.exists(path):
             with open(path, 'r') as f:
-                return json.load(f)
-        return {"ls_project_id": None, "batch_size": DEFAULT_BATCH_SIZE, "created_at": ""}
+                config = json.load(f)
+        else:
+            config = {
+                "ls_project_id": None,
+                "batch_size": DEFAULT_BATCH_SIZE,
+                "created_at": "",
+            }
+        config.setdefault("model_phase", "bootstrap")
+        return config
 
     @staticmethod
     def _save_config(project):
@@ -122,13 +251,15 @@ class ProjectRegistry:
             return [], set(), []
         with open(project.manual_path, 'r', encoding='utf-8') as f:
             data = json.load(f)
+        project.validate_approved_entries(data)
         known = set()
         old_texts = []
         for entry in data:
-            corrected = entry.get("corrected")
-            if corrected:
-                known.update(extract_words(corrected))
-                old_texts.append(corrected)
+            if not is_approved_entry(entry):
+                continue
+            corrected = entry["corrected"]
+            known.update(extract_words(corrected))
+            old_texts.append(corrected)
         return data, known, old_texts
 
     @staticmethod

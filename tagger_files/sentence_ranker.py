@@ -1,11 +1,26 @@
 import json
+import logging
 import math
 import os
+import shutil
+import tempfile
+import threading
 
 from tagger_files.scorer import SentenceScorer, tokenize
 from tagger_files.sentence_splitter import _split_sentences
 from tagger_files.trainer import SentenceTrainer
-from tagger_files.utils import extract_words, strip_tags
+from tagger_files.utils import (
+    SPM_NUMBER_PLACEHOLDER,
+    extract_words,
+    normalize_numbers_for_lm,
+    strip_tags,
+)
+
+
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logger.addHandler(logging.StreamHandler())
+    logger.setLevel(logging.INFO)
 
 
 class SentenceRanker:
@@ -50,12 +65,85 @@ class SentenceRanker:
         self._use_perplexity = False
 
         self._scorer = SentenceScorer()
+        self._trainer_factory = None
         self._trainer = SentenceTrainer(models_dir=models_dir, tokenizer=tokenizer)
+        self._model_lock = threading.RLock()
 
         self._sp = None
         self._klm = None
         self._klm_morph = None
         self._morfessor = None
+
+    def _new_trainer(self, models_dir):
+        if models_dir == self._models_dir:
+            return self._trainer
+        if self._trainer_factory is not None:
+            return self._trainer_factory(models_dir)
+        return SentenceTrainer(models_dir=models_dir, tokenizer=self._tokenizer)
+
+    def _new_staging_dir(self):
+        parent = os.path.dirname(os.path.abspath(self._models_dir))
+        os.makedirs(parent, exist_ok=True)
+        return tempfile.mkdtemp(prefix=".models-staging-", dir=parent)
+
+    def _publish_staging(self, staging_dir, remove_names=()):
+        os.makedirs(self._models_dir, exist_ok=True)
+        for name in sorted(os.listdir(staging_dir)):
+            source = os.path.join(staging_dir, name)
+            if not os.path.isfile(source):
+                continue
+            os.replace(source, os.path.join(self._models_dir, name))
+        for name in remove_names:
+            try:
+                os.remove(os.path.join(self._models_dir, name))
+            except FileNotFoundError:
+                pass
+
+    def get_scoring_state(self):
+        with self._model_lock:
+            return {
+                "morfessor": self._morfessor,
+                "klm_morph": self._klm_morph,
+                "sp": self._sp,
+                "klm": self._klm,
+                "use_perplexity": self._use_perplexity,
+                "tokenizer": self._tokenizer,
+            }
+
+    def load_persisted_models(self):
+        morfessor_path = os.path.join(self._models_dir, "morfessor.pickle")
+        klm_path = os.path.join(self._models_dir, "klm_morph.bin")
+        if not (os.path.exists(morfessor_path) and os.path.exists(klm_path)):
+            return False
+        try:
+            morfessor = self._trainer.load_morfessor(morfessor_path)
+            klm_morph = self._trainer.load_klm(klm_path)
+        except Exception:
+            logger.exception(
+                "Could not load persisted models from %s; retraining",
+                self._models_dir,
+            )
+            return False
+        with self._model_lock:
+            self._morfessor = morfessor
+            self._klm_morph = klm_morph
+            self._use_perplexity = True
+        logger.info("Loaded persisted Morfessor and KenLM from %s", self._models_dir)
+        return True
+
+    def _swap_morph_models(self, morfessor, klm_morph):
+        with self._model_lock:
+            self._morfessor = morfessor
+            self._klm_morph = klm_morph
+            self._use_perplexity = klm_morph is not None
+
+    def _swap_all_models(self, morfessor, sp, klm_morph, klm):
+        with self._model_lock:
+            self._morfessor = morfessor
+            self._sp = sp
+            self._klm_morph = klm_morph
+            self._klm = klm
+            self._use_perplexity = klm_morph is not None
 
     def add_tagged(self, text):
         self._tagged_texts.append(strip_tags(text))
@@ -76,31 +164,80 @@ class SentenceRanker:
         if self._should_train():
             self._train_models()
 
-    def _train_models(self):
-        models = self._trainer.train(self._tagged_texts)
-        if self._tokenizer == "spm":
-            self._sp = models.get("sp")
-            self._klm = models.get("klm")
-        elif self._tokenizer == "morph":
-            self._morfessor = models.get("morfessor")
-            self._klm_morph = models.get("klm_morph")
-            self._scorer.update_morph_stats(self._tagged_texts, self._morfessor, self._models_dir)
-        self._use_perplexity = True
+    def _train_models(self, texts=None):
+        texts = self._tagged_texts if texts is None else texts
+        models = self._trainer.train(texts)
+        with self._model_lock:
+            if self._tokenizer == "spm":
+                self._sp = models.get("sp")
+                self._klm = models.get("klm")
+            elif self._tokenizer == "morph":
+                self._morfessor = models.get("morfessor")
+                self._klm_morph = models.get("klm_morph")
+            self._use_perplexity = True
+        if self._tokenizer == "morph":
+            self._scorer.update_morph_stats(texts, self._morfessor, self._models_dir)
 
-    def score_sentence(self, text, known_words_set):
-        return self._scorer.score_sentence(
-            text, known_words_set, self._use_perplexity, self._klm_morph, self._morfessor,
+    def has_trained_pair(self):
+        with self._model_lock:
+            return self._morfessor is not None and self._klm_morph is not None
+
+    def _train_bootstrap(self, tokenizer_texts, approved_texts):
+        staging_dir = self._new_staging_dir()
+        try:
+            trainer = self._new_trainer(staging_dir)
+            morfessor = trainer.train_morfessor_from_texts(tokenizer_texts)
+            klm_morph = None
+            if approved_texts:
+                klm_morph = trainer.train_morfessor_lm(approved_texts)
+            remove_names = (
+                () if klm_morph is not None
+                else ("klm_morph.bin", "klm_morph.arpa")
+            )
+            self._publish_staging(staging_dir, remove_names=remove_names)
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        self._swap_morph_models(morfessor, klm_morph)
+        self._scorer.update_morph_stats(
+            tokenizer_texts, morfessor, self._models_dir,
         )
 
+    def _train_approved_only(self, approved_texts):
+        staging_dir = self._new_staging_dir()
+        try:
+            trainer = self._new_trainer(staging_dir)
+            morfessor = trainer.train_morfessor_from_texts(approved_texts)
+            sp = trainer.train_spm_from_texts(approved_texts)
+            klm_morph = trainer.train_morfessor_lm(approved_texts)
+            klm = trainer.train_spm_lm(approved_texts)
+            self._publish_staging(staging_dir)
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        self._swap_all_models(morfessor, sp, klm_morph, klm)
+        self._scorer.update_morph_stats(
+            approved_texts, morfessor, self._models_dir,
+        )
+
+    def score_sentence_details(self, text, known_words_set):
+        state = self.get_scoring_state()
+        return self._scorer.score_sentence_details(
+            text, known_words_set, state["use_perplexity"],
+            state["klm_morph"], state["morfessor"],
+        )
+
+    def score_sentence(self, text, known_words_set):
+        return self.score_sentence_details(text, known_words_set)["score"]
+
     def _perplexity(self, text):
-        return self._klm.perplexity(tokenize(strip_tags(text), self._sp))
+        normalized = normalize_numbers_for_lm(strip_tags(text), SPM_NUMBER_PLACEHOLDER)
+        return self._klm.perplexity(tokenize(normalized, self._sp))
 
     def get_next(self, known_words_set):
         candidates = self._collect_candidates(known_words_set)
         if not candidates:
             return None
 
-        if self._tokenizer == "morph" and self._morfessor:
+        if self._tokenizer == "morph" and self._morfessor and self._klm_morph:
             self._scorer.compute_morph_scores(
                 candidates, self._sentences, self._klm_morph, self._morfessor,
             )

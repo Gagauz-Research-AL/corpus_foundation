@@ -1,6 +1,6 @@
 docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/README.md ./../
 docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/GENERAL-PLAN.md ./../
-docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/HANDOFF.md ./../
+echo "docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/HANDOFF.md ./../"
 
 docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/ranker_server.py ./../
 docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/ranker_server_test.py ./../ranker_server_files/

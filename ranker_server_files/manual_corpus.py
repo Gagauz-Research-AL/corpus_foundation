@@ -21,6 +21,10 @@ class InvalidManualCorpusRecord(ValueError):
     """Raised when an incoming manual-corpus record lacks required coordinates."""
 
 
+class UnmatchedApprovedSentence(InvalidManualCorpusRecord):
+    """Raised when an approved correction has no matching import sentence."""
+
+
 def _normalize_string_coordinate(source, field):
     value = source.get(field)
     if not isinstance(value, str) or not value.strip():
@@ -74,6 +78,47 @@ def identity_key(value):
         return None
 
 
+def is_approved_entry(entry):
+    """Return True for a non-rejected record with corrected text."""
+    if not isinstance(entry, dict) or entry.get("rejected"):
+        return False
+    corrected = entry.get("corrected")
+    return isinstance(corrected, str) and bool(corrected)
+
+
+def import_identity_keys(project):
+    """Return the identity keys of the project's imported sentences."""
+    cached = getattr(project, "_import_identities_cache", None)
+    if cached is not None:
+        return cached
+    keys = set()
+    for sentence in getattr(project, "_sentences", None) or []:
+        key = identity_key(sentence)
+        if key is not None:
+            keys.add(key)
+    project._import_identities_cache = keys
+    return keys
+
+
+def validate_approved_entries(project, entries=None):
+    """Raise if an approved correction has no matching import identity."""
+    import_keys = import_identity_keys(project)
+    source_entries = entries if entries is not None else getattr(project, "tagged_data", [])
+    for entry in source_entries:
+        if not is_approved_entry(entry):
+            continue
+        key = identity_key(entry)
+        if key is None or key not in import_keys:
+            logger.error(
+                "[%s] Unmatched approved sentence identity=%r original=%r",
+                getattr(project, "name", "?"), key,
+                entry.get("original") if isinstance(entry, dict) else None,
+            )
+            raise UnmatchedApprovedSentence(
+                f"approved sentence has no matching import identity: {key!r}"
+            )
+
+
 def atomic_write_json(path, data):
     """Persist JSON via a same-directory temp file, fsync, and os.replace."""
     path = os.fspath(path)
@@ -116,12 +161,11 @@ def rebuild_manual_caches(project):
     known_words = set()
     tagged_texts = []
     for entry in project.tagged_data:
-        if not isinstance(entry, dict):
+        if not is_approved_entry(entry):
             continue
-        corrected = entry.get("corrected")
-        if isinstance(corrected, str) and corrected:
-            known_words.update(extract_words(corrected))
-            tagged_texts.append(strip_tags(corrected))
+        corrected = entry["corrected"]
+        known_words.update(extract_words(corrected))
+        tagged_texts.append(strip_tags(corrected))
 
     if getattr(project, "known_words", None) is None:
         project.known_words = known_words
@@ -218,6 +262,15 @@ class ManualCorpusStore:
     def upsert(self, entry):
         source = entry.get("source") if isinstance(entry, dict) else None
         key = require_identity_key(source)
+        if is_approved_entry(entry) and key not in import_identity_keys(self.project):
+            logger.error(
+                "[%s] Unmatched approved sentence identity=%r original=%r",
+                getattr(self.project, "name", "?"), key,
+                entry.get("original"),
+            )
+            raise UnmatchedApprovedSentence(
+                f"approved sentence has no matching import identity: {key!r}"
+            )
         with self._lock:
             if self._closed:
                 raise RuntimeError("manual corpus store is closed")
@@ -232,6 +285,7 @@ class ManualCorpusStore:
 
             self.entries[:] = new_entries
             rebuild_manual_caches(self.project)
+            self.project.mark_dataset_changed()
 
             if self._flusher is not None:
                 self._flusher.mark_pending()

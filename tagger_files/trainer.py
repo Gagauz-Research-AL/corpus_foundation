@@ -1,14 +1,26 @@
+import logging
 import os
 import re
 import subprocess
+import time
 
 import kenlm
 import morfessor
 import sentencepiece as spm
 
 from tagger_files.scorer import tokenize, tokenize_morph
+from tagger_files.utils import (
+    MORFESSOR_NUMBER_PLACEHOLDER,
+    SPM_NUMBER_PLACEHOLDER,
+    normalize_numbers_for_lm,
+)
 
 _KENLM_BIN = "lm_validator/kenlm/build/bin"
+
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logger.addHandler(logging.StreamHandler())
+    logger.setLevel(logging.INFO)
 
 
 class SentenceTrainer:
@@ -21,19 +33,80 @@ class SentenceTrainer:
 
     def train(self, tagged_texts):
         os.makedirs(self._models_dir, exist_ok=True)
-        train_file = self.write_train_file(tagged_texts)
         models = {}
 
         if self._tokenizer == "spm":
-            self._sp = self.train_sp(train_file)
-            models["sp"] = self._sp
-            models["klm"] = self.train_klm(tagged_texts)
+            models["sp"] = self.train_spm_from_texts(tagged_texts)
+            models["klm"] = self.train_spm_lm(tagged_texts)
         elif self._tokenizer == "morph":
-            self._morfessor = self.train_morfessor(train_file)
-            models["morfessor"] = self._morfessor
-            models["klm_morph"] = self.train_klm_morph(tagged_texts)
+            models["morfessor"] = self.train_morfessor_from_texts(tagged_texts)
+            models["klm_morph"] = self.train_morfessor_lm(tagged_texts)
 
         return models
+
+    def load_morfessor(self, path):
+        return morfessor.MorfessorIO().read_binary_model_file(path)
+
+    def load_klm(self, path):
+        return kenlm.Model(path)
+
+    def train_morfessor_from_texts(self, texts):
+        logger.info("Starting Morfessor tokenizer training on %s sentences", len(texts))
+        started = time.time()
+        normalized = [
+            normalize_numbers_for_lm(text, MORFESSOR_NUMBER_PLACEHOLDER)
+            for text in texts
+        ]
+        train_file = self.write_train_file(normalized)
+        self._morfessor = self.train_morfessor(train_file)
+        logger.info(
+            "Trained Morfessor on %s sentences in %.2fs",
+            len(normalized), time.time() - started,
+        )
+        return self._morfessor
+
+    def train_spm_from_texts(self, texts):
+        logger.info("Starting SPM tokenizer training on %s sentences", len(texts))
+        started = time.time()
+        normalized = [
+            normalize_numbers_for_lm(text, SPM_NUMBER_PLACEHOLDER)
+            for text in texts
+        ]
+        train_file = self.write_train_file(normalized, "train_spm.txt")
+        self._sp = self.train_sp(train_file)
+        logger.info(
+            "Trained SPM on %s sentences in %.2fs",
+            len(normalized), time.time() - started,
+        )
+        return self._sp
+
+    def train_morfessor_lm(self, texts):
+        logger.info("Starting Morfessor KenLM training on %s sentences", len(texts))
+        started = time.time()
+        normalized = [
+            normalize_numbers_for_lm(text, MORFESSOR_NUMBER_PLACEHOLDER)
+            for text in texts
+        ]
+        model = self.train_klm_morph(normalized)
+        logger.info(
+            "Trained Morfessor KenLM on %s sentences in %.2fs",
+            len(normalized), time.time() - started,
+        )
+        return model
+
+    def train_spm_lm(self, texts):
+        logger.info("Starting SPM KenLM training on %s sentences", len(texts))
+        started = time.time()
+        normalized = [
+            normalize_numbers_for_lm(text, SPM_NUMBER_PLACEHOLDER)
+            for text in texts
+        ]
+        model = self.train_klm(normalized)
+        logger.info(
+            "Trained SPM KenLM on %s sentences in %.2fs",
+            len(normalized), time.time() - started,
+        )
+        return model
 
     def train_morfessor(self, train_file):
         words = []
@@ -45,6 +118,9 @@ class SentenceTrainer:
         model = morfessor.BaselineModel()
         model.load_data(train_data)
         model.train_batch()
+        os.makedirs(self._models_dir, exist_ok=True)
+        model_path = os.path.join(self._models_dir, "morfessor.pickle")
+        morfessor.MorfessorIO().write_binary_model_file(model_path, model)
         return model
 
     def train_klm_morph(self, tagged_texts):
@@ -68,7 +144,8 @@ class SentenceTrainer:
                 input=train_file,
                 model_prefix=prefix,
                 vocab_size=self._vocab_size,
-                model_type="unigram"
+                model_type="unigram",
+                user_defined_symbols=[SPM_NUMBER_PLACEHOLDER],
             )
         except RuntimeError as e:
             if "Vocabulary size is smaller than required_chars" in str(e):
@@ -79,7 +156,8 @@ class SentenceTrainer:
                         input=train_file,
                         model_prefix=prefix,
                         vocab_size=self._vocab_size,
-                        model_type="unigram"
+                        model_type="unigram",
+                        user_defined_symbols=[SPM_NUMBER_PLACEHOLDER],
                     )
                 else:
                     raise e
@@ -101,8 +179,9 @@ class SentenceTrainer:
 
         return kenlm.Model(bin_path)
 
-    def write_train_file(self, tagged_texts):
-        path = os.path.join(self._models_dir, "train.txt")
+    def write_train_file(self, tagged_texts, file_name="train.txt"):
+        os.makedirs(self._models_dir, exist_ok=True)
+        path = os.path.join(self._models_dir, file_name)
         with open(path, "w", encoding="utf-8") as f:
             for text in tagged_texts:
                 f.write(text + "\n")
@@ -110,14 +189,20 @@ class SentenceTrainer:
 
     def write_tokenized_file_morph(self, tagged_texts, morfessor_model):
         path = os.path.join(self._models_dir, "tokenized_morph.txt")
+        lines = [tokenize_morph(text, morfessor_model) for text in tagged_texts]
+        if not any(MORFESSOR_NUMBER_PLACEHOLDER in line.split() for line in lines):
+            lines.append(f"{MORFESSOR_NUMBER_PLACEHOLDER} <w>")
         with open(path, "w", encoding="utf-8") as f:
-            for text in tagged_texts:
-                f.write(tokenize_morph(text, morfessor_model) + "\n")
+            for line in lines:
+                f.write(line + "\n")
         return path
 
     def write_tokenized_file(self, tagged_texts, sp_model):
         path = os.path.join(self._models_dir, "tokenized.txt")
+        lines = [tokenize(text, sp_model) for text in tagged_texts]
+        if not any(SPM_NUMBER_PLACEHOLDER in line.split() for line in lines):
+            lines.append(SPM_NUMBER_PLACEHOLDER)
         with open(path, "w", encoding="utf-8") as f:
-            for text in tagged_texts:
-                f.write(tokenize(text, sp_model) + "\n")
+            for line in lines:
+                f.write(line + "\n")
         return path

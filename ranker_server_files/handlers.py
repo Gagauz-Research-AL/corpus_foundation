@@ -3,14 +3,18 @@ from datetime import datetime
 
 from flask import jsonify, request
 
-from ranker_server_files.background import start_background_rebuild
+from ranker_server_files.background import start_background_rebuild, train_project_models
 from ranker_server_files.config import DEBUG_WORD_PERPLEXITY, DEFAULT_BATCH_SIZE
 from ranker_server_files.dispatch import build_ls_tasks, dispatch_batch, get_next_batch, sync_dispatched
 from ranker_server_files.ls_client import label_studio
 from ranker_server_files.manual_corpus import InvalidManualCorpusRecord
 from ranker_server_files.project import project_registry
 from tagger_files.scorer import tokenize, tokenize_morph
-from tagger_files.utils import strip_tags
+from tagger_files.utils import (
+    MORFESSOR_NUMBER_PLACEHOLDER,
+    SPM_NUMBER_PLACEHOLDER,
+    normalize_numbers_for_lm,
+)
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -39,6 +43,19 @@ def _persist_manual_entry(project, entry):
         logger.exception("[%s] Could not persist manual corpus record", project.name)
         return jsonify({"result": "error", "message": str(error)}), 500
     return None
+
+
+def _maybe_retrain_after_manual_change(project):
+    batch_size = project.config.get("batch_size", DEFAULT_BATCH_SIZE)
+    should_retrain = len(project.tagged_data) % batch_size == 0
+    if not should_retrain and getattr(project, "model_phase", "bootstrap") == "bootstrap":
+        all_reviewed = getattr(project, "all_import_reviewed", None)
+        if all_reviewed is not None:
+            should_retrain = bool(all_reviewed())
+    if should_retrain:
+        sync_dispatched(project)
+        dispatch_batch(project)
+        start_background_rebuild(project)
 
 
 def _configure_project(project_name, project, data, dispatch):
@@ -134,6 +151,7 @@ def handle_webhook(project_name):
                 return error
             if tid is not None:
                 project.annotated_ids.add(tid)
+            _maybe_retrain_after_manual_change(project)
 
         elif curated_text:
             tags = task.get("data", {}).get("tags") or annotation.get("tags") or []
@@ -150,19 +168,24 @@ def handle_webhook(project_name):
                 return error
             if tid is not None:
                 project.annotated_ids.add(tid)
+            _maybe_retrain_after_manual_change(project)
 
-            if len(project.tagged_data) % project.config.get("batch_size", DEFAULT_BATCH_SIZE) == 0:
-                sync_dispatched(project)
-                dispatch_batch(project)
-                start_background_rebuild(project)
+        else:
+            logger.error(
+                "[%s] Annotation is neither rejected nor has curated text",
+                project_name,
+            )
+            return jsonify({
+                "result": "error",
+                "message": "approval requires non-empty curated text",
+            }), 400
 
     elif action == "START_TRAINING":
         logger.info(f"[{project_name}] START_TRAINING received")
-        project.ranker._tagged_texts = [
-            strip_tags(e["corrected"]) for e in project.tagged_data if e.get("corrected")
-        ]
-        project.ranker._train_models()
-        logger.info(f"[{project_name}] Retrained on {len(project.ranker._tagged_texts)} sentences")
+        revision_before = project.dataset_revision
+        train_project_models(project)
+        project.mark_dataset_trained(revision_before)
+        logger.info(f"[{project_name}] START_TRAINING completed")
 
     elif action == "ANNOTATION_DELETED":
         task = data.get("task", {})
@@ -218,22 +241,35 @@ def handle_push(project_name):
 
 def _word_perplexities(text, ranker):
     """Compute per-word perplexities using the ranker's trained models."""
-    mode = "spm" if getattr(ranker, "_tokenizer", "morph") == "spm" else "morph"
-    if mode == "spm":
-        klm = getattr(ranker, "_klm", None)
-        model = getattr(ranker, "_sp", None)
+    state_fn = getattr(ranker, "get_scoring_state", None)
+    if state_fn is not None:
+        state = state_fn()
     else:
-        klm = getattr(ranker, "_klm_morph", None)
-        model = getattr(ranker, "_morfessor", None)
+        state = {
+            "tokenizer": getattr(ranker, "_tokenizer", "morph"),
+            "klm": getattr(ranker, "_klm", None),
+            "sp": getattr(ranker, "_sp", None),
+            "klm_morph": getattr(ranker, "_klm_morph", None),
+            "morfessor": getattr(ranker, "_morfessor", None),
+        }
+    mode = "spm" if state.get("tokenizer", "morph") == "spm" else "morph"
+    if mode == "spm":
+        klm = state.get("klm")
+        model = state.get("sp")
+    else:
+        klm = state.get("klm_morph")
+        model = state.get("morfessor")
 
     entries = []
     for word in text.split():
         tokenized = None
         if model is not None:
             if mode == "morph":
-                tokenized = tokenize_morph(word, model)
+                normalized = normalize_numbers_for_lm(word, MORFESSOR_NUMBER_PLACEHOLDER)
+                tokenized = tokenize_morph(normalized, model)
             else:
-                tokenized = tokenize(word, model)
+                normalized = normalize_numbers_for_lm(word, SPM_NUMBER_PLACEHOLDER)
+                tokenized = tokenize(normalized, model)
         perplexity = None
         if klm is not None and tokenized:
             try:
@@ -264,9 +300,28 @@ def handle_predict(project_name):
     results = []
     for task in request.get_json(force=True).get("tasks", []):
         raw_text = task.get("data", {}).get("raw_text", "")
-        score = project.ranker.score_sentence(raw_text, project.known_words)
+        details_fn = getattr(project.ranker, "score_sentence_details", None)
+        if details_fn is not None:
+            details = details_fn(raw_text, project.known_words)
+            score = details["score"]
+            perplexity = details.get("sentence_perplexity")
+            perplexity_text = (
+                f"{perplexity:.4f}"
+                if isinstance(perplexity, (int, float)) else "None"
+            )
+            logger.info(
+                "[%s] predict diagnostics: score=%.6f mode=%s phase=%s "
+                "known_words=%s unique_words=%s novelty=%s novelty_ratio=%.4f "
+                "sentence_perplexity=%s",
+                project_name, score, details["mode"],
+                getattr(project, "model_phase", "unknown"),
+                len(project.known_words), details["unique_words"],
+                details["novelty"], details["novelty_ratio"], perplexity_text,
+            )
+        else:
+            score = project.ranker.score_sentence(raw_text, project.known_words)
         if DEBUG_WORD_PERPLEXITY:
-            logger.info("[%s] predict sentence: %s", project_name, raw_text)
+            logger.info("[%s] predict sentence: %s", project_name, raw_text[:20])
             logger.info("[%s] predict score: %s", project_name, score)
             entries = _word_perplexities(raw_text, project.ranker)
             logger.info(

@@ -7,7 +7,7 @@ without the original conversation. Read it fully before touching code.
 
 Status: core Stages 1-5 are implemented and the corpus artifacts have been
 regenerated (155 files, 44,348 exported tasks, 0 inline XML tags). The full test
-suite passes (118 tests). `relative_path` is implemented in Stages 1-2 and flows
+suite passes (172 tests). `relative_path` is implemented in Stages 1-2 and flows
 through Stage 5 into ranker task data. Stage 2 is byte-for-byte idempotent across
 reruns. The manual review schema (§22.2) is implemented: `original` /
 `corrected`, `source`, one file for approved and rejected records, no legacy
@@ -17,12 +17,18 @@ and confirmed by the user. §22.1 review logging is committed in text-tagger
 `9b4da3c`, including explicit Reject vs Skip labels and failure logging. §25
 tag-click replacement prefill is committed in text-tagger `10f0c89` and confirmed
 by the user on 2026-11-26. §36 manual-corpus singleton/durable writes and §38
-`/push` setup recovery are committed in parent `7dec9f0`; their text-tagger-side
+`/push` setup recovery are committed in parent `c3932ec`; their text-tagger-side
 counterparts, plus §37 reject-approved/strict-NACK behavior, are committed in
-text-tagger `ffebaa1`. Automated checks pass (118 parent tests, 64 text-tagger
-tests) and the user confirmed the behavior on 2026-11-27. Next feature is not
-selected. Remaining work is the rest of the downstream backlog (Sections 20-35).
-Section 15 records the resolved OPEN decisions.
+text-tagger `ffebaa1`. Automated checks currently pass (172 parent tests, 67
+text-tagger tests) and the user confirmed the behavior on 2026-11-27. §35 (number
+normalization for perplexity), §39 (initial training), and §40 (Morfessor model
+persistence) are implemented and verified on 2026-11-27 with no commit made.
+§41 (bootstrap/final training split) is implemented and supersedes §39's KenLM
+corpus decision. §42 (startup model reuse and atomic model swap) is implemented.
+§43 (approved tag coordinates relative to corrected text) is implemented,
+verified, and user-confirmed working on 2026-11-27 with no commit made. Remaining
+work is the rest of the downstream backlog (Sections 20-34 except §31, which is
+deferred). Section 15 records the resolved OPEN decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
 This file is the permanent progress ledger.
@@ -1171,10 +1177,10 @@ After each stage, report:
   end). Internal caret/selection changes clear the box as before; clearing the
   selection clears it. No ranker or persistence changes. Committed in
   text-tagger `10f0c89` and confirmed by the user on 2026-11-26.
-- §32-§36 were recorded as backlog on 2026-11-26. §36 is now implemented; §32-§35
+- §32-§36 were recorded as backlog on 2026-11-26. §36 is now implemented; §32-§34
   remain proposed (low-probability/new-word tags, async ranker sorting, a
-  floating first candidate, and number normalization for perplexity).
-- §36/§38 parent implementation is committed in `7dec9f0`; §37/§38 text-tagger
+  floating first candidate); §35 is implemented and verified.
+- §36/§38 parent implementation is committed in `c3932ec`; §37/§38 text-tagger
   implementation is committed in `ffebaa1`; user confirmed the behavior on
   2026-11-27.
 - §36 manual-corpus identity is `(source.file_name, source.relative_path,
@@ -1193,6 +1199,14 @@ After each stage, report:
   project has no LS project ID yet, `/push` runs the setup initialization
   (persist ID, sync dispatched state) without dispatching a batch, then performs
   the normal single push and returns the normal `/push` shape.
+- §43 is implemented and user-confirmed working on 2026-11-27: approved tag
+  coordinates now index into the corrected text in
+  `manual_tagged_corpus.json`. The user granted a one-off exception to edit
+  `/workspace/text-tagger` for this fix; §16 remains otherwise unchanged.
+- §43 decision: text-tagger owns tag normalization because it has the final
+  reviewed text; ranker-server stores received tags verbatim. `entry.original`
+  remains the raw sentence for posterity, and old tags remain recoverable from
+  `labelstudio_import_v2.json` if ever needed.
 - Next feature is not selected.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
@@ -1453,6 +1467,17 @@ Open questions to revisit:
 - Need to check why sometime, the ranker-server, outputs training of kenlm, and user observed this when calling /predict endpoint. Need to make sure that /predict doesn't "trigger" by itself with sentence fed from /predict.
 - Need to also check that when a sentence is first approved, then rejected, that it will be deleted from the approved stences cashe inside the ranker_server.
 
+Status: partially completed on 2026-11-27.
+- `/predict` was verified to score only and never call `_train_models()`.
+- Approve→reject cache removal is handled by §36: `rebuild_manual_caches()` refreshes
+  `known_words` and `ranker._tagged_texts` on every successful upsert.
+- An in-memory retrain marker was added to `ProjectState`: `_dataset_revision`
+  increments after each successful manual-corpus upsert; `_trained_revision`
+  updates after successful background or `START_TRAINING` training;
+  `needs_retrain` is the derived stale indicator.
+- The marker is not persisted and no new retrain trigger was added. Restarting
+  may lose a pending stale indication; this was accepted as a bounded risk.
+
 ## 31 text traceability:
 - Need to see how can we introduce a traceabilty for ranker_server, to be able to have the original raw_corpus metadata like: page, sentenxe index, and source file.
 - This is for the purpose is to have a trace of sentences and if desired, they'd be removed or sent in bulk to other processing (for example an order standard or writing that might need correction for newer grammar).
@@ -1529,28 +1554,93 @@ Scope to define:
 - Add logic/UI tests for anchor placement inputs, first-candidate content, apply
   behavior, and the no-candidate case.
 
-## 35. Ranker-server: normalize standalone numbers for perplexity
+## 35. Ranker-server: normalize numbers for perplexity (implemented)
 
-Status: proposed; needs tokenization and affix rules.
+Status: implemented and verified on 2026-11-27. The parent suite passes 139
+tests; no commit was made. Experiment artifacts remain uncommitted under
+`ranker_server_files/LM number fitler test/`.
 
 Requested wording (verbatim):
 
 > feature: when evaluating the perplexity of a sentence for sorting and returing result for /predict, since each number for osme reason seems something "new", let's try for evaluation, replacing sole numbers (numbers without numeral affixes) with some token, like "<|number|>" or something.
 
-Scope to define:
-- During scoring/perplexity only, replace standalone numeric tokens (numbers with
-  no numeral affixes) with one fixed placeholder such as `<|number|>`.
-- Preserve the original text for display, storage, approval, and webhook payloads.
-- Apply the normalization consistently wherever sentence perplexity is computed
-  for sorting and `/predict`; document whether known-word/new-word counting uses
-  the normalized text.
-- Define numeral-affix detection and edge cases: dates, decimals, percentages,
-  ranges, ordinals, mixed alphanumerics, and phone/URL/email-tagged tokens.
-- Add tests for normalization, original-text preservation, and score/log output.
+Decisions:
+- Scope is the LM/perplexity path only: sentence scoring for `/predict` and
+  background sorting. The assembled corpus, `_sentences`, manual corpus, Label
+  Studio tasks, webhook payloads, and displayed text stay original.
+- Replace numeric stems with a tokenizer-specific placeholder:
+  - Morfessor: `数` (U+6570, simplified Chinese for “number”), one code point and
+    one token.
+  - SPM: `<|number|>`, registered as an SPM `user_defined_symbol`.
+  - `~` was rejected as too common.
+- Preserve affixes, units, labels, and outer punctuation:
+  - `19-da` → `数-da` / `<|number|>-da`
+  - `1615gr` → `数gr` / `<|number|>gr`
+  - `39°C` → `数°C` / `<|number|>°C`
+  - `13%-ti` → `数%-ti` / `<|number|>%-ti`
+  - `1A` → `数A` / `<|number|>A`
+  - `15th` → `数th` / `<|number|>th`
+- Replace numeric cores in compound forms while preserving separators/suffixes:
+  - `50-ci-60-cı` → `数-ci-数-cı` / `<|number|>-ci-<|number|>-cı`
+  - `27.11.2026`, `1946-1947`, and `21:00` collapse to one placeholder.
+- Keep alphabetic-prefix names and URL/code-like tokens:
+  `COVID-19`, `COVİD-19`, `U-20`, `L57`, `G20`, `M3`, `H2O`,
+  `89/686/CEE`, `2015-09-15.html`, `2016-ci-yilda-olacek/`.
+- Treat `3D`, `1A`, and `15th` as number+label. Add a small keep-list if `3D`
+  must stay a term.
+- Known-word/new-word counting uses the original text and skips tokens classified
+  as numeric (including affixed/unit forms); names like `COVID-19` remain words.
+  Placeholders must never count as new words.
+- Training and scoring must use the same placeholder. If the training corpus has
+  no numbers, inject one placeholder into tokenized LM training so it is in the
+  KenLM vocabulary.
+- Default remains Morfessor; the SPM path stays synchronized.
+- `ranker_v1` stays hardcoded and unchanged; no count-based model version.
+- A fixed broad Morfessor + background/Turkish LM is a follow-up, not §35.
+- §31 traceability is deferred.
+
+Implementation:
+- `tagger_files/utils.py`: placeholder constants, numeric detection,
+  `normalize_numbers_for_lm()`, and `extract_words()` skipping numeric tokens and
+  placeholders.
+- `tagger_files/scorer.py`: normalize in `score_sentence()`; `_segment_morph()`
+  emits `数` atomically even when affixes are attached; align legacy
+  `score_sentence_morph()`.
+- `tagger_files/trainer.py`: normalize a copy of training texts; add
+  `user_defined_symbols=["<|number|>"]`; normalize LM tokenization; ensure the
+  placeholder is in the LM vocabulary.
+- `tagger_files/sentence_ranker.py`: normalize with the SPM placeholder in
+  `_perplexity()`.
+- `ranker_server_files/handlers.py`: normalize each word in `_word_perplexities()`
+  but log the original word.
+- `_looks_like_url_or_code()` was narrowed so `50/50-ci` and `1A/2B` normalize
+  without treating names/codes/URLs as numbers.
+- Tests cover replacement/affix/unit/punctuation rules, Morfessor atomic `数`,
+  SPM atomic `<|number|>`, LM vocabulary, equal scores for different numbers,
+  `/predict` vs background agreement, corpus immutability, and unchanged
+  `ranker_v1`. New coverage: 13 tests in `tests/test_number_normalization.py`
+  and 2 handler tests in `tests/test_ranker_server_v2.py`.
+
+Verification:
+- Parent suite: 139 tests pass.
+- Manual tokenization/per-word log inspection and final diff review remain
+  recommended before committing.
+
+Context:
+- Corpus scan found 27,930 numeric tokens: 15,602 standalone and 12,328 affixed.
+  `数` and `<|number|>` have zero occurrences in `labelstudio_import_v2.json`.
+- The Gagauzness experiment is complete; artifacts are under
+  `ranker_server_files/LM number fitler test/`. Combined tokenizer: 400 Gagauz +
+  156 Turkish sentences; Gagauz-only LM: 400 sentences, 15,707 tokens, 2,197
+  types; Gagauz-vs-Turkish AUC: Little Prince `0.835`, newspaper `0.934`, lorem
+  ipsum `0.993`. Full results: `results_gagauzness_combined/summary.md`.
+- `/predict` and background sorting already both call
+  `SentenceRanker.score_sentence()`. Only debug `_word_perplexities()` and the
+  legacy `compute_morph_scores()` path differ.
 
 ## 36. Manual tagged corpus singleton and durable writes (implemented)
 
-Status: implemented in parent commit `7dec9f0` on 2026-11-26; automated checks
+Status: implemented in parent commit `c3932ec` on 2026-11-26; automated checks
 pass, and the user confirmed the behavior on 2026-11-27. Related to §30
 (approve→reject cleanup) and §31 (traceability).
 
@@ -1625,7 +1715,7 @@ Implementation:
 
 ## 38. Ranker `/push` recovers missing project setup (implemented)
 
-Status: implemented in parent `7dec9f0` and text-tagger `ffebaa1` on 2026-11-26;
+Status: implemented in parent `c3932ec` and text-tagger `ffebaa1` on 2026-11-26;
 automated checks pass, and the user confirmed the behavior on 2026-11-27.
 
 Problem: text-tagger triggers `/setup` only once at startup. If it starts before
@@ -1652,3 +1742,376 @@ Implementation:
 - `server.py` (text-tagger): `/api/next-batch` posts `{"project": PROJECT_ID}`.
 - Tests cover bootstrap-then-push, missing project ID, and no reconfiguration when
   a project is already configured.
+
+## 39. Ranker-server: initial full-corpus training and tokenizer rebuild on retrain (implemented)
+
+Status: implemented and verified on 2026-11-27. The parent suite passes 144
+tests at the time of this section; no commit was made. **Superseded by §41
+(implemented):** the training corpora are now split, so this section's
+KenLM-on-full-merged-corpus behavior no longer describes the code.
+
+Problem:
+- Project load loaded `import.json` and corrected manual records but never
+  trained or loaded a model, so scoring stayed on the novelty fallback until the
+  first annotation-triggered rebuild or `START_TRAINING`.
+- Background rebuild and `START_TRAINING` trained only on corrected manual
+  entries, and could reuse an old tokenizer with a newly trained KenLM.
+
+Decisions:
+- At project load, start exactly one background training job per project. Do not
+  block setup or early `/predict`/`/push`; those use the existing novelty fallback
+  until training completes.
+- Initial and retrain corpora are built from the full `import.json` sentences in
+  import order. Accepted corrected manual records override matching source
+  sentences by `(file_name, relative_path, page_nr, sentence_index)`; unmatched
+  corrections are appended. Rejected records do not override. Tags are stripped
+  and empty texts are skipped.
+- Keep the existing retraining triggers: the `batch_size` trigger after manual
+  corpus changes, and explicit `START_TRAINING`.
+- Every retrain rebuilds both tokenizer and KenLM from the current merged corpus;
+  do not reuse a tokenizer with a new LM.
+- `known_words` remains built from corrected manual entries only. Full-corpus
+  training must not mark all import words as known.
+- Keep the 70/30 scoring formula; keep the no-LM fallback consistent across `/predict` and dispatch.
+- `/predict` remains score-only.
+- No text-tagger changes.
+
+Implementation:
+- `ranker_server_files/project.py`: `ProjectState.training_texts()` merges import
+  and corrected records; `begin_initial_training()` guards one initial start;
+  `load_or_create()` starts the background job after full initialization.
+- `tagger_files/sentence_ranker.py`: `_train_models(texts=None)` accepts explicit
+  texts and uses the same texts for tokenizer/LM training and morph stats.
+- `ranker_server_files/background.py`: every rebuild uses
+  `project.training_texts()`, marks the captured revision trained, logs sentence
+  counts/timing, and schedules another rebuild when the dataset changes during
+  training.
+- `ranker_server_files/handlers.py`: `START_TRAINING` uses the same full-corpus
+  path instead of resetting the corrected-text cache.
+- `ranker_server_files/manual_corpus.py`: unchanged; `_tagged_texts` remains the
+  corrected-text cache, not the training source.
+- `README.md`: documents initial full-corpus training and merged-corpus retrains.
+
+Tests:
+- Full import corpus plus corrected overrides, rejected-record exclusion,
+  unmatched corrections, tag stripping, and empty-text skipping.
+- One initial background start per project load, with novelty scoring before
+  training and the unchanged 70/30 formula afterward.
+- Background rebuilds use the full corpus rather than `_tagged_texts`; changes
+  during training leave the retrain marker stale and schedule another rebuild.
+- `START_TRAINING` uses the full corpus.
+- Explicit `_train_models(texts)` calls replace tokenizer/LM models on every
+  retrain.
+- Trainer number normalization still applies on initial and retrain calls.
+- Existing `/predict`-does-not-train regression still passes.
+
+Risks / follow-ups:
+- The full import corpus is 44,348 tasks / 5,365,425 characters. With
+  `batch_size=5`, a full tokenizer + KenLM rebuild every 5 manual records may be
+  expensive; timing logs are now emitted.
+- Initial training runs once per process/project load. Restarts retrain again;
+  persisting/loading trained models remains a separate follow-up.
+
+## 40. Ranker-server: persist the Morfessor tokenizer model (implemented)
+
+Status: implemented and verified on 2026-11-27. The parent suite passes 144
+tests; no commit was made. The save behavior remains valid; §41 changes when and
+on which corpus Morfessor and SPM are trained.
+
+Requested behavior:
+- Save Morfessor's trained model/vocabulary in the same per-project model
+  directory as SentencePiece artifacts.
+- Keep the existing single-tokenizer behavior: only one tokenizer is trained and
+  online at a time. The ranker default remains Morfessor; SentencePiece and
+  Morfessor are not trained in parallel.
+
+Implementation:
+- `tagger_files/trainer.py`: after `BaselineModel.train_batch()`, the trainer
+  writes `<models_dir>/morfessor.pickle` using
+  `morfessor.MorfessorIO().write_binary_model_file()`.
+- Existing artifacts remain unchanged: SPM `sp.model` / `sp.vocab`, Morfessor
+  `morph_stats.json` / `tokenized_morph.txt`, and KenLM `klm*.arpa` /
+  `klm*.bin`.
+- No loading path was added; project load still retrains from the merged corpus
+  (§39). Loading the saved Morfessor model remains a follow-up.
+
+Tests:
+- `tests/test_number_normalization.py` verifies the trainer saves
+  `morfessor.pickle` with the trained model.
+
+## 41. Ranker-server: bootstrap with import, finalize with approved-only models (implemented)
+
+Status: implemented and verified on 2026-11-27. Supersedes §39's decision that
+KenLM trains on the full merged corpus. The parent suite passes 166 tests; no
+commit was made.
+
+Problem:
+- §39 trains Morfessor and KenLM from the same full merged corpus on every
+  rebuild. That teaches KenLM from raw/unreviewed OCR text.
+- The intended lifecycle is:
+  - `import.json` exists to teach Morfessor vocabulary/segmentation;
+  - KenLM learns only from human-approved sentences;
+  - after all import sentences are reviewed, the final models use only approved
+    data, with both Morfessor and SPM trained for debugging.
+
+### Bootstrap phase (normal)
+
+- Morfessor training corpus:
+  - all non-empty `import.json` sentences in import order;
+  - an approved corrected sentence replaces the matching import sentence by
+    `(file_name, relative_path, page_nr, sentence_index)`;
+  - rejected entries do not override; the original import sentence remains;
+  - tags are stripped and empty text is skipped.
+- KenLM training corpus:
+  - approved corrected sentences only;
+  - raw/unreviewed import text must never be sent to KenLM.
+- Rebuild order is mandatory:
+  1. train Morfessor from the merged import+approved corpus;
+  2. tokenize the approved-only corpus with that new Morfessor;
+  3. train KenLM from the tokenized approved-only corpus.
+- Only Morfessor is trained and used for scoring. SPM is not trained during the
+  bootstrap phase.
+- Number normalization remains tokenizer-specific:
+  - Morfessor: `数`;
+  - SPM: `<|number|>`.
+
+### Unmatched approved records are a hard anomaly
+
+- An approved manual-corpus entry with no matching import sentence is invalid.
+- Add a dedicated exception, e.g. `UnmatchedApprovedSentence`.
+- Validate:
+  - during manual-corpus upsert, before persistence or cache mutation;
+  - during project load;
+  - before every training rebuild.
+- On failure: log loudly with the identity, raise, do not persist, do not train.
+- Existing bad data must make project load fail loudly until corrected.
+- Do not append unmatched approved entries.
+
+### Empty approved corpus
+
+- If approved sentences become empty after a trained Morfessor+KenLM pair exists:
+  - keep the last trained pair;
+  - skip rebuilding both, so a new tokenizer is never combined with an old LM.
+- If no trained LM exists yet:
+  - Morfessor may still be built from import only;
+  - scoring remains on the novelty fallback.
+
+### Final import-complete retrain
+
+Trigger:
+- An import sentence counts as processed when its identity has a manual-corpus
+  record, approved or rejected/skipped.
+- Text-tagger sends the rejection webhook for both Reject and Skip, so skipped
+  tasks also create manual records.
+- When every import sentence identity has a manual record, start the final
+  retrain.
+
+Final training:
+- Train **both** Morfessor and SPM using approved-only data.
+- Train **both** Morfessor KenLM and SPM KenLM using approved-only data.
+- SPM is debug-only: save `sp.model`, `sp.vocab`, and SPM LM artifacts, but never
+  use SPM in `score_sentence()`.
+- Morfessor remains the scoring tokenizer.
+- Apply the empty-approved rule if there is no approved data.
+
+Persisted phase:
+- Add `model_phase` to project `config.json`:
+  - `"bootstrap"` (default);
+  - `"approved_only"` after a successful final retrain.
+- After final, stay in `approved_only` mode permanently.
+- Later corrections train both Morfessor and SPM on approved-only data, and both
+  LMs on approved-only data.
+- If approved data later becomes empty in this phase, keep the last trained pair.
+
+### Implementation
+
+- `ranker_server_files/project.py`:
+  - replace `training_texts()` with `tokenizer_texts()` and `approved_texts()`;
+  - add `all_import_reviewed()` and approved/import identity validation;
+  - load/save persisted `model_phase`.
+- `ranker_server_files/manual_corpus.py`:
+  - validate approved records against import identities before upsert;
+  - raise the unmatched-approved exception before mutating memory or disk.
+- `tagger_files/trainer.py`:
+  - split Morfessor and SPM tokenizer training from LM training;
+  - support Morfessor LM and SPM LM training from approved-only text;
+  - keep saving `morfessor.pickle`, `sp.model`, `sp.vocab`, and LM artifacts.
+- `tagger_files/sentence_ranker.py`:
+  - explicit bootstrap/final training methods;
+  - keep Morfessor as the scoring tokenizer;
+  - store SPM artifacts for debugging only;
+  - disable perplexity only when no LM exists;
+  - keep morph stats sourced from the Morfessor training corpus.
+- `ranker_server_files/background.py`:
+  - phase-aware rebuilds;
+  - bootstrap: Morfessor on import+approved, KenLM on approved;
+  - final/approved-only: Morfessor+SPM and both LMs on approved;
+  - keep last pair when approved becomes empty;
+  - log Morfessor, SPM, and LM counts/timings separately.
+- `ranker_server_files/handlers.py`:
+  - `START_TRAINING` uses the same phase-aware path;
+  - `/predict` remains score-only.
+
+### Tests
+
+Verified by 166 passing parent tests:
+
+- Bootstrap Morfessor receives import+approved; KenLM receives approved only.
+- Approved text overrides matching import text.
+- Unmatched approved entries raise during upsert, load, and rebuild without
+  persistence or training.
+- Existing trained pair is retained when approved becomes empty.
+- Final trigger activates only when every import identity has a manual record.
+- Final training produces Morfessor+SPM and both LMs from approved-only data.
+- `model_phase` persists as `approved_only`.
+- Later corrections in `approved_only` mode train both tokenizers approved-only.
+- SPM artifacts exist but SPM is never used for scoring.
+- Number normalization and `/predict`-does-not-train regressions remain intact.
+
+### Diagnostics and follow-ups
+
+- `/predict` logs one `predict diagnostics` line with score, score mode,
+  `model_phase`, known/unique word counts, novelty, novelty ratio, and
+  sentence-level perplexity. Word-level perplexity remains a debug diagnostic.
+- Future backlog, not implemented: text-tagger should persist the latest
+  `/predict` score for a sentence after `/api/score/<id>`, so reloads do not
+  restore stale pre-training scores.
+
+### Risks / verification
+
+- Morfessor retraining on the full 44,348-task import corpus every normal rebuild
+  may be expensive; timing logs are required.
+- KenLM has no incremental append; approved-only KenLM is rebuilt from all
+  approved sentences each time.
+- Final detection depends on complete manual-record coverage for import
+  identities.
+- After implementation, run:
+  ```bash
+  PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
+  ```
+- Update the parent test count, `README.md`, and `HANDOFF.md`.
+
+## 42. Ranker-server: startup model reuse and atomic retrain swap (implemented)
+
+Status: implemented and verified on 2026-11-27. The parent suite passes 172
+tests; no commit was made.
+
+Problem:
+- On restart the ranker created fresh model fields and immediately started a full
+  retrain. Existing `morfessor.pickle` / `klm_morph.bin` were ignored, so
+  `/predict` used the novelty fallback until training finished.
+- Training assigned Morfessor and KenLM fields one at a time while scoring read
+  those fields independently, allowing mixed old/new model snapshots.
+- Training wrote directly over the active model artifacts.
+
+Decisions:
+- Load the persisted Morfessor + Morfessor KenLM pair at project load, before
+  starting background retraining.
+- If either file is missing or loading fails, keep the existing fallback and
+  retrain normally.
+- Keep SPM out of scope. Do not load or use SPM for scoring; the separate
+  SPM/Morfessor integration will require its own retrain later.
+- Preserve the existing 70/30 formula and approved-only KenLM lifecycle.
+
+Implementation:
+- `tagger_files/trainer.py`: added `load_morfessor()` and `load_klm()` helpers.
+- `tagger_files/sentence_ranker.py`: added persisted-pair loading, a locked
+  scoring snapshot, and atomic state swaps. Bootstrap/approved-only training
+  writes to a staging directory through an injected trainer factory and publishes
+  staged files only after successful training. Failed training leaves the old
+  in-memory state and active files unchanged. Bootstrap without approved text
+  removes stale Morfessor KenLM artifacts.
+- `ranker_server_files/project.py`: loads persisted models before the initial
+  background training request.
+- `ranker_server_files/handlers.py`: word-perplexity diagnostics use the same
+  scoring-state snapshot as sentence scoring.
+- `/predict` during retraining uses the previous model bundle until the new
+  bundle is complete.
+
+Tests:
+- Persisted pair loads and scores with `morfessor+kenlm`.
+- Missing or corrupt persisted models keep fallback/old state.
+- Project load requests persisted-model loading before initial training.
+- Successful staged training publishes artifacts and swaps state.
+- Failed staged training keeps old state and active artifacts.
+- Bootstrap with no approved texts removes stale Morfessor KenLM artifacts.
+- Word-perplexity diagnostics use the scoring snapshot.
+
+Risks / follow-ups:
+- Artifact publication is per-file `os.replace`, not a whole-directory atomic
+  swap. In-memory state swaps atomically; a crash during publication can leave a
+  mixed on-disk artifact set.
+- SPM/Morfessor integration remains deferred and requires a fresh retrain when
+  implemented.
+- No text-tagger changes.
+
+## 43. Text-tagger: approved tags relative to corrected text (implemented)
+
+Status: implemented, verified, and user-confirmed working on 2026-11-27; no
+commit was made. The user granted a one-off exception to modify
+`/workspace/text-tagger` for this fix; §16 remains otherwise unchanged.
+`HANDOFF.md` holds the completed single-use brief.
+
+Problem:
+- `manual_tagged_corpus.json` approved records keep the raw sentence in
+  `original`, the reviewed sentence in `corrected`, and tags intended to describe
+  the corrected sentence.
+- The text-tagger UI correctly shifts tag offsets while the reviewer edits and
+  sends both `text: finalText` and final-text-relative tags on `/api/result`.
+- `backlog.task_tags()` ignores that final text and slices `original` from
+  `data.raw_text`. `update_tags()` and `build_webhook_payload()` inherit the same
+  raw-text normalization.
+- Result: offsets are correct for `corrected`, but tag `original` is sliced from
+  `original` at corrected offsets. Example after removing three hyphenated line
+  breaks: `(489, 501)` should be `"Burkina-Faso"` but becomes
+  `" Burkina-Fas"`, and `(737, 746)` should be `"Şri-Lanka"` but becomes
+  `"n, Şri-La"`.
+- A longer corrected text can also cause valid tags to be rejected because their
+  offsets exceed `len(raw_text)`.
+
+Decision:
+- Canonical tag coordinates in `manual_tagged_corpus.json` are offsets into
+  `corrected`; `tag.original == corrected[left_pos:right_pos]`.
+- `entry.original` remains the raw sentence for posterity.
+- Text-tagger normalizes approved tags against the final reviewed text. This was
+  done under the user-granted one-off §16 exception; no standing exception was
+  added.
+- Ranker-server stores received tags verbatim. Do not add coordinate conversion
+  there, and do not reapply old import tags to corrected text.
+- No frontend change is needed; the UI already sends final text and adjusted
+  coordinates.
+
+Implementation:
+- `/workspace/text-tagger/backlog.py`: `task_tags(task, text=None)` and
+  `JsonBacklogRepository.update_tags(..., text=None)` use the supplied text for
+  bounds checking and `original`.
+- `/workspace/text-tagger/server.py`: `tags_for_ranker(job, text=None)` passes
+  the override; `build_webhook_payload(job, final_text)` normalizes against
+  `final_text`; `/api/result` calls
+  `update_tags(job_id, tags, text=final_text)`.
+- Existing callers without `text=` keep raw-text behavior.
+- No changes to `static/index.html` or `static/logic.js`.
+
+Tests:
+- `test_task_tags_can_use_corrected_text_for_offsets` covers the final-text
+  override and `update_tags(..., text=corrected)`.
+- `test_result_uses_final_text_for_tag_normalization` asserts both webhook tag
+  copies and stored tags contain `"Burkina-Faso"` and `"Şri-Lanka"`.
+- `test_result_keeps_tag_when_final_text_is_longer_than_raw` covers the
+  longer-final-text case.
+- Verification: 67 text-tagger Python tests, all Node logic tests, and 172
+  parent tests pass. The exact real example produces `(489, 501)` ->
+  `"Burkina-Faso"` and `(737, 746)` -> `"Şri-Lanka"`.
+
+Acceptance:
+- Approved manual records have tags whose offsets and `original` point into
+  `corrected`; `entry.original` is untouched.
+- No ranker-server coordinate conversion and no frontend changes.
+- Text-tagger Python/Node suites and the parent suite pass.
+- User confirmed the live behavior works on 2026-11-27.
+
+Risks / follow-ups:
+- Reopening an approved text-tagger job still displays raw text with
+  final-text-relative stored tags. The user accepted this as minor.
+- Existing manual-corpus entries with wrong tag originals are not migrated
+  automatically.

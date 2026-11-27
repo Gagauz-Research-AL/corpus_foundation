@@ -545,9 +545,15 @@ python3 labelstudio_export.py
 
 ### ML Backend Server (`ranker_server.py`)
 
-Flask server implementing the Label Studio Machine Learning backend. Provides real-time scoring for task sorting and incremental model retraining.
+Flask server implementing the Label Studio Machine Learning backend. Provides real-time scoring for task sorting and full-corpus model retraining.
 
-**Sentence re-ranking (2-pass):** On each dispatch, undispatched sentences are first sorted by novelty count (unseen words), then the top 2000 are re-scored with the full `score_sentence()` formula (30% novelty ratio + 70% normalized KenLM perplexity) and dispatched in score-descending order. Per-sentence scoring breakdowns are logged. If a sentence causes a scoring error (e.g., KenLM numerical overflow), it's logged to `problems.txt` and skipped — the server continues.
+**Sentence re-ranking (2-pass):** On each dispatch, undispatched sentences are first sorted by novelty count (unseen words), then the top 2000 are re-scored with the full `score_sentence()` formula and dispatched in score-descending order. With a trained LM the score is `(0.7 * log(max(perplexity, 1.0)) + 0.3 * novelty_count) / 100.0`; without one it is `novelty_count / (1.0 + novelty_count)`. Per-sentence scoring breakdowns are logged. Each `/predict` also logs `predict diagnostics` with `score`, score `mode`, `model_phase`, `known_words`, `unique_words`, `novelty`, `novelty_ratio`, and sentence-level `sentence_perplexity`; the per-word perplexity log is diagnostic only and is not the value used by the score. If a sentence causes a scoring error (e.g., KenLM numerical overflow), it's logged to `problems.txt` and skipped — the server continues.
+
+Training is phase-aware. During bootstrap, Morfessor learns from non-empty `import.json` sentences with approved corrections overriding matching identities, while KenLM learns only from approved sentences. Once every import identity has a manual record (approved or rejected), the server runs the final approved-only retrain: Morfessor and SentencePiece tokenizers plus both KenLM models are built from approved data. The project then stays in `approved_only` mode in `config.json`, and later corrections retrain both tokenizers approved-only. SentencePiece remains debug-only and is never used for scoring. If approved data becomes empty after a trained pair exists, the last pair is kept.
+
+On restart, the server loads the persisted Morfessor model and Morfessor KenLM before starting the background retrain, so `/predict` keeps working while new models train. Retraining writes to a staging directory and publishes the artifacts only after successful training. The new Morfessor/KenLM scoring bundle is swapped atomically; failed training leaves the previous bundle active. SPM is not loaded for scoring.
+
+Tokenizer artifacts are written under `<project>/models/`: SentencePiece uses `sp.model` / `sp.vocab`, Morfessor uses `morfessor.pickle`, and KenLM uses `klm*.arpa` / `klm*.bin`. Bootstrap trains only Morfessor; final/approved-only training also produces the SentencePiece artifacts for debugging. Morfessor remains the scoring tokenizer.
 
 ```bash
 python3 ranker_server.py
@@ -668,9 +674,17 @@ Immediate mode is the default: the webhook acknowledges success only after an
 atomic write (`fsync` + `os.replace` + directory `fsync`) is durable. Buffered
 development mode commits to memory first, acknowledges immediately, and flushes
 only when changes are pending on the configured tick; shutdown also flushes.
-After each upsert, `known_words` and `ranker._tagged_texts` are rebuilt from the
-resulting record list so approve→reject and reject→approve transitions stay
-consistent.
+An approved record whose identity has no matching `import.json` sentence is a
+hard anomaly: the server logs it, rejects the upsert with HTTP 400, and fails
+project load or training until the data is corrected. Rejected records may refer
+to missing imports but still count toward import-review coverage.
+
+After each upsert, `known_words` and the corrected-text cache
+`ranker._tagged_texts` are rebuilt from approved records so approve→reject and
+reject→approve transitions stay consistent. Bootstrap training uses
+`ProjectState.tokenizer_texts()` for Morfessor and
+`ProjectState.approved_texts()` for KenLM; final/approved-only training uses
+approved text for both tokenizers and both LMs.
 
 The legacy CLI `tagger.py` still writes the old `before`/`tagged` shape. Those
 records are ignored by the ranker server; the CLI is no longer interoperable.

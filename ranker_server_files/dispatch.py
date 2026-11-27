@@ -1,5 +1,6 @@
 import logging
 
+from tagger_files.scorer import novelty_fallback_score
 from tagger_files.utils import extract_words, strip_tags
 
 from ranker_server_files.config import DEFAULT_BATCH_SIZE
@@ -49,7 +50,10 @@ def get_next_batch(project, batch_size):
             continue
         words = extract_words(strip_tags(s["text"]))
         novelty = len(words - project.known_words)
-        candidates.append({"idx": s["index"], "score": float(novelty)})
+        candidates.append({
+            "idx": s["index"],
+            "score": novelty_fallback_score(novelty),
+        })
     candidates.sort(key=lambda x: -x["score"])
     return candidates[:batch_size]
 

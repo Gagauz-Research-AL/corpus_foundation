@@ -167,6 +167,37 @@ class _FakeProject:
         self.known_words = set()
         self.ranker = _FakeRanker()
         self.annotated_ids = set()
+        self._dataset_revision = 0
+        self._trained_revision = 0
+        self._sentences = [{
+            "text": RAW_TEXT,
+            "file_name": FILE_NAME,
+            "relative_path": RELATIVE_PATH,
+            "page_nr": PAGE_NR,
+            "sentence_index": SENTENCE_INDEX,
+        }]
+
+    @property
+    def dataset_revision(self):
+        return self._dataset_revision
+
+    @property
+    def trained_revision(self):
+        return self._trained_revision
+
+    @property
+    def needs_retrain(self):
+        return self._dataset_revision > self._trained_revision
+
+    def mark_dataset_changed(self):
+        self._dataset_revision += 1
+        return self._dataset_revision
+
+    def mark_dataset_trained(self, revision=None):
+        if revision is None:
+            revision = self._dataset_revision
+        self._trained_revision = revision
+        return self._trained_revision
 
 
 class _FakeRegistry:

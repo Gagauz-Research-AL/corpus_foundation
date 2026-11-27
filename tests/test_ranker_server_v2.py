@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import sys
 import tempfile
@@ -86,16 +87,55 @@ except Exception:
     sys.modules["label_studio_sdk"] = _sdk_stub
 
 
-from ranker_server_files import config as ranker_config
+from ranker_server_files import background, config as ranker_config
 from ranker_server_files import dispatch, handlers, manual_corpus, project
+from tagger_files.scorer import novelty_fallback_score
+from tagger_files.sentence_ranker import SentenceRanker
 
 
 class _FakeRanker:
     def __init__(self, *args, **kwargs):
         self._tagged_texts = []
+        self.train_count = 0
+        self.trained_texts = []
+        self.trained_approved = []
+        self.trained_phase = None
+        self._has_trained_pair = False
+        self.load_persisted_calls = 0
+
+    def load_persisted_models(self):
+        self.load_persisted_calls += 1
+        return False
+
+    def _train_models(self, texts=None):
+        self.train_count += 1
+        self.trained_texts = list(self._tagged_texts if texts is None else texts)
+        self.trained_phase = "legacy"
+
+    def has_trained_pair(self):
+        return self._has_trained_pair
+
+    def _train_bootstrap(self, tokenizer_texts, approved_texts):
+        self.train_count += 1
+        self.trained_texts = list(tokenizer_texts)
+        self.trained_approved = list(approved_texts)
+        self.trained_phase = "bootstrap"
+        self._has_trained_pair = bool(approved_texts)
+
+    def _train_approved_only(self, approved_texts):
+        self.train_count += 1
+        self.trained_texts = list(approved_texts)
+        self.trained_approved = list(approved_texts)
+        self.trained_phase = "approved_only"
+        self._has_trained_pair = True
 
 
 class LoadOrCreateTests(unittest.TestCase):
+    def setUp(self):
+        self._start_patcher = mock.patch.object(background, "start_background_rebuild")
+        self.start_background_rebuild = self._start_patcher.start()
+        self.addCleanup(self._start_patcher.stop)
+
     def test_preserves_full_task_data_and_tags(self):
         tasks = [
             {
@@ -186,15 +226,46 @@ class LoadOrCreateTests(unittest.TestCase):
         self.assertEqual(sentences[2]["text"], "Üçüncü.")
         self.assertEqual(sentences[2]["tags"], [])
 
+    def test_load_fails_loudly_for_unmatched_approved_entries(self):
+        tasks = [{"data": {
+            "raw_text": "Import one.",
+            **_sentence("book.pdf", "nested/book.pdf", 2, 1),
+        }}]
+        manual = [{
+            "original": "Other.",
+            "corrected": "Other.",
+            "rejected": False,
+            "author": "annotator",
+            "source": _sentence("book.pdf", "nested/book.pdf", 2, 99),
+        }]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+            )
+            (project_dir / "manual_tagged_corpus.json").write_text(
+                json.dumps(manual, ensure_ascii=False), encoding="utf-8"
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp):
+                with mock.patch.object(project, "SentenceRanker", _FakeRanker):
+                    with self.assertRaises(manual_corpus.UnmatchedApprovedSentence):
+                        project.ProjectRegistry().load_or_create("Demo")
+
     def test_loads_corrected_manual_entries_and_ignores_legacy(self):
-        tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
+        tasks = [{"data": {
+            "raw_text": "Ana Sözü bir.",
+            **_sentence("book.pdf", "book.pdf", 2, 1),
+        }}]
         manual = [
             {
                 "original": "Ana Sözü bir.",
                 "corrected": "Ana Sözü bir.",
                 "rejected": False,
                 "author": "annotator",
-                "source": {"file_name": "book.pdf", "relative_path": "book.pdf"},
+                "source": _sentence("book.pdf", "book.pdf", 2, 1),
                 "tags": [],
             },
             {
@@ -231,7 +302,10 @@ class LoadOrCreateTests(unittest.TestCase):
         self.assertNotIn("legacy", loaded.known_words)
         self.assertEqual(loaded.ranker._tagged_texts, ["Ana Sözü bir."])
     def test_load_does_not_migrate_existing_duplicate_keys(self):
-        tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
+        tasks = [{"data": {
+            "raw_text": "Ana Sözü bir.",
+            **_sentence("book.pdf", "nested/book.pdf", 2, 1),
+        }}]
         manual = [
             _manual_entry(corrected="First."),
             _manual_entry(corrected="Second."),
@@ -255,6 +329,247 @@ class LoadOrCreateTests(unittest.TestCase):
         self.assertEqual(loaded.tagged_data, manual)
         self.assertEqual(loaded.ranker._tagged_texts, ["First.", "Second."])
 
+    def test_new_project_starts_with_empty_retrain_marker(self):
+        tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp):
+                with mock.patch.object(project, "SentenceRanker", _FakeRanker):
+                    loaded = project.ProjectRegistry().load_or_create("Demo")
+
+        self.assertEqual(loaded.dataset_revision, 0)
+        self.assertEqual(loaded.trained_revision, 0)
+        self.assertFalse(loaded.needs_retrain)
+        self.assertNotIn("_dataset_revision", loaded.config)
+        self.assertNotIn("_trained_revision", loaded.config)
+
+
+    def test_initial_training_starts_once_after_project_is_initialized(self):
+        tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp):
+                with mock.patch.object(project, "SentenceRanker", _FakeRanker):
+                    registry = project.ProjectRegistry()
+                    loaded = registry.load_or_create("Demo")
+                    loaded_again = registry.load_or_create("Demo")
+
+        self.assertIs(loaded, loaded_again)
+        self.start_background_rebuild.assert_called_once_with(loaded)
+        self.assertEqual(loaded.ranker.load_persisted_calls, 1)
+        self.assertTrue(loaded._initial_training_started)
+        self.assertFalse(loaded.begin_initial_training())
+
+    def test_before_initial_training_scoring_uses_novelty_then_formula(self):
+        tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp):
+                loaded = project.ProjectRegistry().load_or_create("Demo")
+
+        ranker = loaded.ranker
+        self.assertFalse(ranker._use_perplexity)
+        self.assertEqual(ranker.score_sentence("Ana Sözü bir.", set()), 0.75)
+
+        ranker._use_perplexity = True
+        ranker._morfessor = _FakeMorfessor()
+        ranker._klm_morph = _FakeKlm({"Ana <w> Sözü <w> bir. <w>": 10.0})
+        expected = (0.7 * math.log(10.0) + 0.3 * 3) / 100.0
+        self.assertAlmostEqual(
+            ranker.score_sentence("Ana Sözü bir.", set()), expected,
+        )
+
+    def test_tokenizer_and_approved_corpora_are_split(self):
+        state = project.ProjectState("Demo")
+        state._sentences = [
+            {
+                "text": "Import one <candidate>x</candidate>.",
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 2,
+                "sentence_index": 1,
+            },
+            {
+                "text": "Rejected import two.",
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 2,
+                "sentence_index": 2,
+            },
+            {
+                "text": "Third import.",
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 2,
+                "sentence_index": 3,
+            },
+            {
+                "text": "   ",
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 2,
+                "sentence_index": 4,
+            },
+        ]
+        state.tagged_data = [
+            {
+                "corrected": "<candidate>Corrected one.</candidate>",
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 1,
+                },
+            },
+            {
+                "corrected": "Rejected override must be ignored.",
+                "rejected": True,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 2,
+                },
+            },
+            {
+                "corrected": "Approved third.",
+                "rejected": False,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 3,
+                },
+            },
+            {
+                "corrected": "   ",
+                "rejected": False,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 4,
+                },
+            },
+        ]
+
+        self.assertEqual(
+            state.tokenizer_texts(),
+            [
+                "Corrected one.",
+                "Rejected import two.",
+                "Approved third.",
+            ],
+        )
+        self.assertEqual(
+            state.approved_texts(),
+            ["Corrected one.", "Approved third."],
+        )
+        self.assertTrue(state.all_import_reviewed())
+
+    def test_unmatched_approved_entries_raise_before_training(self):
+        state = project.ProjectState("Demo")
+        state._sentences = [{
+            "text": "Import.",
+            "file_name": "book.pdf",
+            "relative_path": "nested/book.pdf",
+            "page_nr": 2,
+            "sentence_index": 1,
+        }]
+        state.tagged_data = [{
+            "corrected": "Extra correction.",
+            "rejected": False,
+            "source": {
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 9,
+                "sentence_index": 1,
+            },
+        }]
+
+        with self.assertRaises(manual_corpus.UnmatchedApprovedSentence):
+            state.validate_approved_entries()
+        self.assertFalse(state.all_import_reviewed())
+
+
+class SentenceRankerExplicitTextsTests(unittest.TestCase):
+    def test_explicit_texts_are_used_and_models_are_rebuilt_each_time(self):
+        class _Trainer:
+            def __init__(self):
+                self.calls = []
+                self.count = 0
+
+            def train(self, texts):
+                self.calls.append(list(texts))
+                self.count += 1
+                return {
+                    "sp": f"sp-{self.count}",
+                    "klm": f"klm-{self.count}",
+                }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=tmp, tokenizer="spm")
+            trainer = _Trainer()
+            ranker._trainer = trainer
+            ranker._tagged_texts = ["stale cache"]
+
+            ranker._train_models(["first corpus"])
+            self.assertEqual(trainer.calls, [["first corpus"]])
+            self.assertEqual((ranker._sp, ranker._klm), ("sp-1", "klm-1"))
+            self.assertTrue(ranker._use_perplexity)
+
+            ranker._train_models(["second corpus", "third corpus"])
+            self.assertEqual(
+                trainer.calls,
+                [["first corpus"], ["second corpus", "third corpus"]],
+            )
+            self.assertEqual((ranker._sp, ranker._klm), ("sp-2", "klm-2"))
+            self.assertEqual(ranker._tagged_texts, ["stale cache"])
+
+
+class DispatchFallbackScoreTests(unittest.TestCase):
+    def test_dispatch_fallback_matches_predict_and_is_bounded(self):
+        project = types.SimpleNamespace(
+            _cached_scores=[],
+            _sentences=[
+                {"index": 0, "text": "known"},
+                {"index": 1, "text": "known new"},
+                {"index": 2, "text": "known new words"},
+            ],
+            _dispatched_indices=set(),
+            known_words={"known"},
+        )
+
+        batch = dispatch.get_next_batch(project, 3)
+
+        self.assertEqual([entry["idx"] for entry in batch], [2, 1, 0])
+        self.assertEqual(
+            [entry["score"] for entry in batch],
+            [
+                novelty_fallback_score(2),
+                novelty_fallback_score(1),
+                novelty_fallback_score(0),
+            ],
+        )
+        self.assertTrue(all(0.0 <= entry["score"] <= 1.0 for entry in batch))
 
 
 class BuildLsTasksTests(unittest.TestCase):
@@ -375,6 +690,15 @@ class BuildLsTasksTests(unittest.TestCase):
         self.assertEqual(tasks[2]["predictions"][0]["score"], 0.1)
 
 
+def _sentence(file_name, relative_path, page_nr, sentence_index):
+    return {
+        "file_name": file_name,
+        "relative_path": relative_path,
+        "page_nr": page_nr,
+        "sentence_index": sentence_index,
+    }
+
+
 class _FakeProject:
     def __init__(self):
         self.name = "Demo"
@@ -382,11 +706,63 @@ class _FakeProject:
             "ls_project_id": None,
             "batch_size": 5,
             "created_at": "",
+            "model_phase": "bootstrap",
         }
         self.tagged_data = []
         self.known_words = set()
         self.ranker = _FakeRanker()
         self.annotated_ids = set()
+        self._dataset_revision = 0
+        self._trained_revision = 0
+        self._tokenizer_texts = ["First sentence."]
+        self._approved_texts = ["First sentence."]
+        self._all_import_reviewed = False
+        self._sentences = [
+            _sentence("book.pdf", "nested/book.pdf", 2, 1),
+            _sentence("book.pdf", "nested/book.pdf", 2, 2),
+            _sentence("other.pdf", "nested/book.pdf", 2, 9),
+        ]
+
+    def tokenizer_texts(self):
+        return list(self._tokenizer_texts)
+
+    def approved_texts(self):
+        return list(self._approved_texts)
+
+    def all_import_reviewed(self):
+        return self._all_import_reviewed
+
+    def validate_approved_entries(self, entries=None):
+        pass
+
+    @property
+    def model_phase(self):
+        return self.config.get("model_phase", "bootstrap")
+
+    def set_model_phase(self, phase):
+        self.config["model_phase"] = phase
+
+    @property
+    def dataset_revision(self):
+        return self._dataset_revision
+
+    @property
+    def trained_revision(self):
+        return self._trained_revision
+
+    @property
+    def needs_retrain(self):
+        return self._dataset_revision > self._trained_revision
+
+    def mark_dataset_changed(self):
+        self._dataset_revision += 1
+        return self._dataset_revision
+
+    def mark_dataset_trained(self, revision=None):
+        if revision is None:
+            revision = self._dataset_revision
+        self._trained_revision = revision
+        return self._trained_revision
 
 
 class _FakeRegistry:
@@ -454,6 +830,37 @@ class WebhookTagTests(unittest.TestCase):
         self.assertEqual(self.project.known_words, set())
         self.assertEqual(self.project.annotated_ids, set())
         self.assertFalse(self.manual_path.exists())
+
+    def test_approval_without_curated_text_returns_400_without_mutation(self):
+        task_data = {
+            "raw_text": "Ana Sözü bir.",
+            "file_name": "book.pdf",
+            "relative_path": "nested/book.pdf",
+            "page_nr": 2,
+            "sentence_index": 1,
+            "total_sentences": 4,
+        }
+        result_lists = [
+            [],
+            [{
+                "from_name": "curated",
+                "value": {"text": [""]},
+            }],
+        ]
+
+        for result in result_lists:
+            with self.subTest(result=result):
+                response = self._post({
+                    "action": "ANNOTATION_CREATED",
+                    "annotation": {"result": result},
+                    "task": {"id": 7, "data": task_data},
+                })
+
+                self.assertEqual(response[1], 400)
+                self.assertEqual(self.project.tagged_data, [])
+                self.assertEqual(self.project.known_words, set())
+                self.assertEqual(self.project.annotated_ids, set())
+                self.assertFalse(self.manual_path.exists())
 
     def test_curated_entry_stores_task_data_tags(self):
         tags = [
@@ -612,6 +1019,51 @@ class WebhookTagTests(unittest.TestCase):
         self.assertEqual(self.project.ranker._tagged_texts, [])
         self.assertEqual(self.project.known_words, set())
 
+    def test_start_training_uses_phase_corpora_and_marks_dataset_trained(self):
+        self.project._tokenizer_texts = ["Import one."]
+        self.project._approved_texts = ["Corrected two."]
+        self.project.mark_dataset_changed()
+        self.project.mark_dataset_changed()
+
+        response = self._post({"action": "START_TRAINING"})
+
+        self.assertEqual(response[1], 201)
+        self.assertEqual(self.project.ranker.train_count, 1)
+        self.assertEqual(self.project.ranker.trained_texts, ["Import one."])
+        self.assertEqual(self.project.ranker.trained_approved, ["Corrected two."])
+        self.assertEqual(self.project.ranker.trained_phase, "bootstrap")
+        self.assertEqual(self.project.trained_revision, 2)
+        self.assertFalse(self.project.needs_retrain)
+
+
+class ManualChangeRetrainTriggerTests(unittest.TestCase):
+    def test_all_import_reviewed_triggers_retrain_below_batch_size(self):
+        project = _FakeProject()
+        project.config["batch_size"] = 100
+        project._all_import_reviewed = True
+        project.tagged_data = [_manual_entry()]
+
+        with mock.patch.object(handlers, "sync_dispatched"), \
+             mock.patch.object(handlers, "dispatch_batch"), \
+             mock.patch.object(handlers, "start_background_rebuild") as start:
+            handlers._maybe_retrain_after_manual_change(project)
+
+        start.assert_called_once_with(project)
+
+    def test_approved_only_phase_uses_only_batch_size_trigger(self):
+        project = _FakeProject()
+        project.config["batch_size"] = 100
+        project.config["model_phase"] = "approved_only"
+        project._all_import_reviewed = True
+        project.tagged_data = [_manual_entry()]
+
+        with mock.patch.object(handlers, "sync_dispatched"), \
+             mock.patch.object(handlers, "dispatch_batch"), \
+             mock.patch.object(handlers, "start_background_rebuild") as start:
+            handlers._maybe_retrain_after_manual_change(project)
+
+        start.assert_not_called()
+
 
 class _FakeMorfessor:
     def viterbi_segment(self, word):
@@ -628,6 +1080,47 @@ class _FakeKlm:
         return self.values[text]
 
 
+class _FakeSp:
+    def encode_as_pieces(self, text):
+        return [text]
+
+
+class ScoreDetailsTests(unittest.TestCase):
+    def test_fallback_details_include_novelty_ratio_and_no_perplexity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=tmp)
+            details = ranker.score_sentence_details(
+                "Ana Sözü bir.", {"ana"},
+            )
+
+        self.assertEqual(details["mode"], "novelty_fallback")
+        self.assertEqual(details["unique_words"], 3)
+        self.assertEqual(details["novelty"], 2)
+        self.assertAlmostEqual(details["novelty_ratio"], 2 / 3)
+        self.assertIsNone(details["sentence_perplexity"])
+        self.assertAlmostEqual(details["score"], 2 / 3)
+
+    def test_kenlm_details_include_sentence_perplexity_and_match_score(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=tmp)
+            ranker._use_perplexity = True
+            ranker._morfessor = _FakeMorfessor()
+            ranker._klm_morph = _FakeKlm(
+                {"Ana <w> Sözü <w> bir. <w>": 10.0},
+            )
+
+            details = ranker.score_sentence_details("Ana Sözü bir.", set())
+            score = ranker.score_sentence("Ana Sözü bir.", set())
+
+        self.assertEqual(details["mode"], "morfessor+kenlm")
+        self.assertEqual(details["sentence_perplexity"], 10.0)
+        self.assertAlmostEqual(details["score"], score)
+        self.assertAlmostEqual(
+            details["score"],
+            (0.7 * math.log(10.0) + 0.3 * 3) / 100.0,
+        )
+
+
 class WordPerplexityHelperTests(unittest.TestCase):
     def test_word_perplexities_orders_words_and_scores(self):
         ranker = types.SimpleNamespace(
@@ -641,6 +1134,49 @@ class WordPerplexityHelperTests(unittest.TestCase):
         self.assertEqual([e["word"] for e in entries], ["this", "is", "fail"])
         self.assertEqual([e["perplexity"] for e in entries], [2.5, 3.0, None])
         self.assertEqual(entries[0]["tokenized"], "this <w>")
+
+    def test_word_perplexities_normalizes_morph_numbers_but_logs_original(self):
+        ranker = types.SimpleNamespace(
+            _tokenizer="morph",
+            _morfessor=_FakeMorfessor(),
+            _klm_morph=_FakeKlm({"数 gr <w>": 4.0}),
+        )
+
+        entries = handlers._word_perplexities("1615gr", ranker)
+
+        self.assertEqual(entries[0]["word"], "1615gr")
+        self.assertEqual(entries[0]["tokenized"], "数 gr <w>")
+        self.assertEqual(entries[0]["perplexity"], 4.0)
+
+    def test_word_perplexities_normalizes_spm_numbers_but_logs_original(self):
+        ranker = types.SimpleNamespace(
+            _tokenizer="spm",
+            _sp=_FakeSp(),
+            _klm=_FakeKlm({"<|number|>-da": 5.0}),
+        )
+
+        entries = handlers._word_perplexities("19-da", ranker)
+
+        self.assertEqual(entries[0]["word"], "19-da")
+        self.assertEqual(entries[0]["tokenized"], "<|number|>-da")
+        self.assertEqual(entries[0]["perplexity"], 5.0)
+
+    def test_word_perplexities_uses_scoring_state_snapshot(self):
+        ranker = types.SimpleNamespace(
+            get_scoring_state=lambda: {
+                "tokenizer": "morph",
+                "morfessor": _FakeMorfessor(),
+                "klm_morph": _FakeKlm({"this <w>": 2.5}),
+                "sp": None,
+                "klm": None,
+                "use_perplexity": True,
+            },
+        )
+
+        entries = handlers._word_perplexities("this", ranker)
+
+        self.assertEqual(entries[0]["tokenized"], "this <w>")
+        self.assertEqual(entries[0]["perplexity"], 2.5)
 
     def test_missing_model_returns_none_scores(self):
         ranker = types.SimpleNamespace(_tokenizer="morph")
@@ -668,6 +1204,7 @@ class PredictPerplexityLoggingTests(unittest.TestCase):
         )
         registry = _FakeRegistry(project)
         app = flask.Flask(__name__)
+        raw_text = "Bundan kaarä and more text"
 
         with mock.patch.object(handlers, "project_registry", registry), \
              mock.patch.object(handlers, "DEBUG_WORD_PERPLEXITY", True), \
@@ -678,13 +1215,17 @@ class PredictPerplexityLoggingTests(unittest.TestCase):
              mock.patch.object(handlers, "jsonify", side_effect=lambda value: value), \
              mock.patch.object(handlers.logger, "info") as log:
             with app.test_request_context(
-                json={"tasks": [{"data": {"raw_text": "this is"}}]}
+                json={"tasks": [{"data": {"raw_text": raw_text}}]}
             ):
                 response = handlers.handle_predict("Demo")
 
         self.assertEqual(response["results"][0]["score"], 0.5)
         logged = [call.args for call in log.call_args_list]
-        self.assertTrue(any("predict sentence" in args[0] for args in logged))
+        self.assertTrue(any(
+            args[0] == "[%s] predict sentence: %s"
+            and args[2] == raw_text[:20]
+            for args in logged
+        ))
         self.assertTrue(any("predict score" in args[0] for args in logged))
         self.assertTrue(any("word perplexity" in args[0] for args in logged))
         self.assertTrue(any(
@@ -692,6 +1233,71 @@ class PredictPerplexityLoggingTests(unittest.TestCase):
             and args[2] == "this=2.50, is=?"
             for args in logged
         ))
+
+    def test_logs_predict_diagnostics_without_word_perplexity(self):
+        project = _FakeProject()
+        project.known_words = {"known"}
+        project.ranker = types.SimpleNamespace(
+            score_sentence_details=mock.Mock(return_value={
+                "score": 0.42,
+                "mode": "morfessor+kenlm",
+                "unique_words": 10,
+                "novelty": 4,
+                "novelty_ratio": 0.4,
+                "sentence_perplexity": 12.3456,
+            }),
+        )
+        registry = _FakeRegistry(project)
+        app = flask.Flask(__name__)
+
+        with mock.patch.object(handlers, "project_registry", registry), \
+             mock.patch.object(handlers, "DEBUG_WORD_PERPLEXITY", False), \
+             mock.patch.object(handlers, "jsonify", side_effect=lambda value: value), \
+             mock.patch.object(handlers.logger, "info") as log:
+            with app.test_request_context(
+                json={"tasks": [{"data": {"raw_text": "this is"}}]}
+            ):
+                response = handlers.handle_predict("Demo")
+
+        self.assertEqual(response["results"][0]["score"], 0.42)
+        diagnostics = [
+            call for call in log.call_args_list
+            if call.args and call.args[0].startswith("[%s] predict diagnostics")
+        ]
+        self.assertEqual(len(diagnostics), 1)
+        args = diagnostics[0].args
+        self.assertEqual(args[1], "Demo")
+        self.assertAlmostEqual(args[2], 0.42)
+        self.assertEqual(args[3], "morfessor+kenlm")
+        self.assertEqual(args[4], "bootstrap")
+        self.assertEqual(args[5], 1)
+        self.assertEqual(args[6], 10)
+        self.assertEqual(args[7], 4)
+        self.assertAlmostEqual(args[8], 0.4)
+        self.assertEqual(args[9], "12.3456")
+
+    def test_predict_does_not_train_or_change_retrain_marker(self):
+        project = _FakeProject()
+        project.mark_dataset_changed()
+        project.ranker = types.SimpleNamespace(
+            score_sentence=lambda text, known: 0.5,
+            _train_models=mock.Mock(),
+        )
+        registry = _FakeRegistry(project)
+        app = flask.Flask(__name__)
+
+        with mock.patch.object(handlers, "project_registry", registry), \
+             mock.patch.object(handlers, "DEBUG_WORD_PERPLEXITY", False), \
+             mock.patch.object(handlers, "jsonify", side_effect=lambda value: value):
+            with app.test_request_context(
+                json={"tasks": [{"data": {"raw_text": "this is"}}]}
+            ):
+                handlers.handle_predict("Demo")
+
+        project.ranker._train_models.assert_not_called()
+        self.assertEqual(project.dataset_revision, 1)
+        self.assertEqual(project.trained_revision, 0)
+        self.assertTrue(project.needs_retrain)
 
 
 def _manual_entry(corrected="Ana Sözü bir.", rejected=False,
@@ -793,6 +1399,8 @@ class ManualCorpusStoreTests(unittest.TestCase):
         self.assertEqual(len(self.project.tagged_data), 1)
         self.assertEqual(self.project.ranker._tagged_texts, ["First sentence."])
         self.assertIn("first", self.project.known_words)
+        self.assertEqual(self.project.dataset_revision, 1)
+        self.assertTrue(self.project.needs_retrain)
 
         store.upsert(_manual_entry(corrected="Second sentence."))
         self.assertEqual(len(self.project.tagged_data), 1)
@@ -800,18 +1408,22 @@ class ManualCorpusStoreTests(unittest.TestCase):
         self.assertEqual(self.project.ranker._tagged_texts, ["Second sentence."])
         self.assertNotIn("first", self.project.known_words)
         self.assertIn("second", self.project.known_words)
+        self.assertEqual(self.project.dataset_revision, 2)
 
         store.upsert(_manual_entry(corrected=None, rejected=True))
         self.assertEqual(len(self.project.tagged_data), 1)
         self.assertTrue(self.project.tagged_data[0]["rejected"])
         self.assertEqual(self.project.ranker._tagged_texts, [])
         self.assertEqual(self.project.known_words, set())
+        self.assertEqual(self.project.dataset_revision, 3)
+        self.assertTrue(self.project.needs_retrain)
 
         store.upsert(_manual_entry(corrected="Third sentence."))
         self.assertEqual(len(self.project.tagged_data), 1)
         self.assertFalse(self.project.tagged_data[0]["rejected"])
         self.assertEqual(self.project.ranker._tagged_texts, ["Third sentence."])
         self.assertEqual(self.project.known_words, {"third", "sentence"})
+        self.assertEqual(self.project.dataset_revision, 4)
 
         on_disk = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(on_disk, self.project.tagged_data)
@@ -856,6 +1468,20 @@ class ManualCorpusStoreTests(unittest.TestCase):
         self.assertEqual(self.project.tagged_data, before)
         self.assertEqual(self.project.known_words, set())
         self.assertFalse(self.path.exists())
+        self.assertEqual(self.project.dataset_revision, 0)
+        self.assertFalse(self.project.needs_retrain)
+
+    def test_unmatched_approved_entry_does_not_mutate_memory_or_disk(self):
+        store = self._store()
+
+        with self.assertRaises(manual_corpus.UnmatchedApprovedSentence):
+            store.upsert(_manual_entry(corrected="Missing import.", sentence_index=99))
+
+        self.assertEqual(self.project.tagged_data, [])
+        self.assertEqual(self.project.known_words, set())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.project.dataset_revision, 0)
+        self.assertFalse(self.project.needs_retrain)
 
     def test_failed_immediate_write_does_not_mutate_memory_or_caches(self):
         store = self._store()
@@ -869,6 +1495,8 @@ class ManualCorpusStoreTests(unittest.TestCase):
         self.assertEqual(self.project.tagged_data, [])
         self.assertEqual(self.project.known_words, set())
         self.assertEqual(self.project.ranker._tagged_texts, [])
+        self.assertEqual(self.project.dataset_revision, 0)
+        self.assertFalse(self.project.needs_retrain)
 
     def test_buffered_mode_acks_in_memory_then_flushes_on_fixed_tick(self):
         factory = _FakeTimerFactory()
@@ -884,6 +1512,8 @@ class ManualCorpusStoreTests(unittest.TestCase):
         self.assertTrue(factory.timers[0].started)
         self.assertTrue(store._flusher.hasPendingChanges)
         self.assertEqual(self.project.ranker._tagged_texts, ["First sentence."])
+        self.assertEqual(self.project.dataset_revision, 1)
+        self.assertTrue(self.project.needs_retrain)
 
         factory.timers[0].callback()
 
@@ -933,11 +1563,459 @@ class ManualCorpusStoreTests(unittest.TestCase):
         self.assertTrue(store._flusher.hasPendingChanges)
         self.assertEqual(len(factory.timers), 2)
         self.assertFalse(self.path.exists())
+        self.assertEqual(self.project.dataset_revision, 1)
 
         factory.timers[1].callback()
         self.assertFalse(store._flusher.hasPendingChanges)
         self.assertTrue(self.path.exists())
         store.close()
+
+
+class RetrainMarkerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.project = _FakeProject()
+        self.project._sentences = []
+        self.project._dispatched_indices = set()
+        self.project._rebuilding = False
+
+    def test_background_training_marks_captured_revision_trained(self):
+        self.project.mark_dataset_changed()
+        self.project.mark_dataset_changed()
+        self.project._tokenizer_texts = ["Import one."]
+        self.project._approved_texts = ["Corrected two."]
+        self.project.ranker._tagged_texts = ["stale corrected cache"]
+
+        with mock.patch.object(background, "save_crashing"):
+            background.background_rebuild(self.project)
+
+        self.assertEqual(self.project.ranker.train_count, 1)
+        self.assertEqual(self.project.ranker.trained_texts, ["Import one."])
+        self.assertEqual(self.project.ranker.trained_approved, ["Corrected two."])
+        self.assertEqual(self.project.dataset_revision, 2)
+        self.assertEqual(self.project.trained_revision, 2)
+        self.assertFalse(self.project.needs_retrain)
+
+    def test_change_during_background_training_remains_stale(self):
+        self.project.mark_dataset_changed()
+        self.project._tokenizer_texts = ["First sentence."]
+        self.project._approved_texts = ["First approved."]
+        train_models = self.project.ranker._train_bootstrap
+
+        def train_and_change(tokenizer_texts, approved_texts):
+            train_models(tokenizer_texts, approved_texts)
+            self.project.mark_dataset_changed()
+
+        self.project.ranker._train_bootstrap = train_and_change
+
+        with mock.patch.object(background, "save_crashing"), \
+             mock.patch.object(background, "start_background_rebuild") as restart:
+            background.background_rebuild(self.project)
+
+        restart.assert_called_once_with(self.project)
+        self.assertEqual(self.project.dataset_revision, 2)
+        self.assertEqual(self.project.trained_revision, 1)
+        self.assertTrue(self.project.needs_retrain)
+
+    def test_failed_background_training_leaves_marker_stale(self):
+        self.project.mark_dataset_changed()
+        self.project._tokenizer_texts = ["First sentence."]
+        self.project._approved_texts = ["First approved."]
+
+        with mock.patch.object(
+            self.project.ranker, "_train_bootstrap", side_effect=RuntimeError("boom"),
+        ), mock.patch.object(background, "save_crashing") as save_crashing:
+            background.background_rebuild(self.project)
+
+        save_crashing.assert_not_called()
+        self.assertEqual(self.project.dataset_revision, 1)
+        self.assertEqual(self.project.trained_revision, 0)
+        self.assertTrue(self.project.needs_retrain)
+
+
+class _PersistedModelTrainer:
+    def __init__(self, morfessor=None, klm=None, error=None):
+        self.morfessor = morfessor
+        self.klm = klm
+        self.error = error
+
+    def load_morfessor(self, path):
+        if self.error:
+            raise self.error
+        return self.morfessor
+
+    def load_klm(self, path):
+        if self.error:
+            raise self.error
+        return self.klm
+
+
+class PersistedModelLoadTests(unittest.TestCase):
+    def _make_model_files(self, tmp):
+        models_dir = os.path.join(tmp, "models")
+        os.makedirs(models_dir)
+        for name in ("morfessor.pickle", "klm_morph.bin"):
+            with open(os.path.join(models_dir, name), "wb") as handle:
+                handle.write(b"model")
+        return models_dir
+
+    def test_loads_persisted_pair_and_scores_with_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = self._make_model_files(tmp)
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
+            trainer = _PersistedModelTrainer(
+                morfessor=_FakeMorfessor(),
+                klm=_FakeKlm({"Approved. <w>": 10.0}),
+            )
+            ranker._trainer = trainer
+
+            loaded = ranker.load_persisted_models()
+            details = ranker.score_sentence_details("Approved.", set())
+
+        self.assertTrue(loaded)
+        self.assertEqual(details["mode"], "morfessor+kenlm")
+        self.assertEqual(details["sentence_perplexity"], 10.0)
+
+    def test_missing_or_failed_load_keeps_fallback_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=os.path.join(tmp, "models"))
+            self.assertFalse(ranker.load_persisted_models())
+
+            models_dir = self._make_model_files(tmp)
+            old_morfessor = object()
+            old_klm = object()
+            ranker._morfessor = old_morfessor
+            ranker._klm_morph = old_klm
+            ranker._use_perplexity = True
+            ranker._trainer = _PersistedModelTrainer(error=RuntimeError("bad model"))
+
+            self.assertFalse(ranker.load_persisted_models())
+            state = ranker.get_scoring_state()
+
+        self.assertIs(state["morfessor"], old_morfessor)
+        self.assertIs(state["klm_morph"], old_klm)
+        self.assertTrue(state["use_perplexity"])
+
+
+class _StagingTrainer:
+    def __init__(self, models_dir, fail_lm=False):
+        self.models_dir = models_dir
+        self.fail_lm = fail_lm
+
+    def train_morfessor_from_texts(self, texts):
+        with open(os.path.join(self.models_dir, "morfessor.pickle"), "w") as handle:
+            handle.write("new-morfessor")
+        return _FakeMorfessor()
+
+    def train_morfessor_lm(self, texts):
+        if self.fail_lm:
+            raise RuntimeError("lm failed")
+        with open(os.path.join(self.models_dir, "klm_morph.bin"), "w") as handle:
+            handle.write("new-klm")
+        return object()
+
+
+class StagedTrainingTests(unittest.TestCase):
+    def test_successful_training_publishes_files_and_swaps_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = os.path.join(tmp, "models")
+            os.makedirs(models_dir)
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
+            old_morfessor = object()
+            old_klm = object()
+            ranker._morfessor = old_morfessor
+            ranker._klm_morph = old_klm
+            ranker._use_perplexity = True
+            ranker._trainer_factory = lambda staging: _StagingTrainer(staging)
+
+            ranker._train_bootstrap(["Import."], ["Approved."])
+            state = ranker.get_scoring_state()
+            with open(os.path.join(models_dir, "morfessor.pickle")) as handle:
+                packed = handle.read()
+            with open(os.path.join(models_dir, "klm_morph.bin")) as handle:
+                lm = handle.read()
+
+        self.assertEqual(packed, "new-morfessor")
+        self.assertEqual(lm, "new-klm")
+        self.assertIsNot(state["morfessor"], old_morfessor)
+        self.assertIsNot(state["klm_morph"], old_klm)
+        self.assertTrue(state["use_perplexity"])
+
+    def test_bootstrap_without_approved_removes_stale_kenlm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = os.path.join(tmp, "models")
+            os.makedirs(models_dir)
+            for name in ("klm_morph.bin", "klm_morph.arpa"):
+                with open(os.path.join(models_dir, name), "w") as handle:
+                    handle.write("stale")
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
+            ranker._trainer_factory = lambda staging: _StagingTrainer(staging)
+
+            ranker._train_bootstrap(["Import only."], [])
+            state = ranker.get_scoring_state()
+            klm_exists = os.path.exists(os.path.join(models_dir, "klm_morph.bin"))
+            arpa_exists = os.path.exists(os.path.join(models_dir, "klm_morph.arpa"))
+            morfessor_exists = os.path.exists(
+                os.path.join(models_dir, "morfessor.pickle")
+            )
+
+        self.assertIsNone(state["klm_morph"])
+        self.assertFalse(state["use_perplexity"])
+        self.assertFalse(klm_exists)
+        self.assertFalse(arpa_exists)
+        self.assertTrue(morfessor_exists)
+
+    def test_failed_training_keeps_old_state_and_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = os.path.join(tmp, "models")
+            os.makedirs(models_dir)
+            for name, payload in (
+                ("morfessor.pickle", "old-morfessor"),
+                ("klm_morph.bin", "old-klm"),
+            ):
+                with open(os.path.join(models_dir, name), "w") as handle:
+                    handle.write(payload)
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
+            old_morfessor = object()
+            old_klm = object()
+            ranker._morfessor = old_morfessor
+            ranker._klm_morph = old_klm
+            ranker._use_perplexity = True
+            ranker._trainer_factory = lambda staging: _StagingTrainer(
+                staging, fail_lm=True,
+            )
+
+            with self.assertRaises(RuntimeError):
+                ranker._train_bootstrap(["Import."], ["Approved."])
+            state = ranker.get_scoring_state()
+            with open(os.path.join(models_dir, "morfessor.pickle")) as handle:
+                packed = handle.read()
+            with open(os.path.join(models_dir, "klm_morph.bin")) as handle:
+                lm = handle.read()
+
+        self.assertIs(state["morfessor"], old_morfessor)
+        self.assertIs(state["klm_morph"], old_klm)
+        self.assertTrue(state["use_perplexity"])
+        self.assertEqual(packed, "old-morfessor")
+        self.assertEqual(lm, "old-klm")
+
+
+class PhaseAwareTrainingTests(unittest.TestCase):
+    def setUp(self):
+        self.project = _FakeProject()
+        self.project._dispatched_indices = set()
+        self.project._rebuilding = False
+
+    def test_bootstrap_trains_morfessor_on_import_and_kenlm_on_approved_only(self):
+        self.project._tokenizer_texts = ["Import one.", "Corrected import."]
+        self.project._approved_texts = ["Corrected import."]
+        self.project._all_import_reviewed = False
+
+        background.train_project_models(self.project)
+
+        self.assertEqual(self.project.ranker.train_count, 1)
+        self.assertEqual(
+            self.project.ranker.trained_texts,
+            ["Import one.", "Corrected import."],
+        )
+        self.assertEqual(
+            self.project.ranker.trained_approved,
+            ["Corrected import."],
+        )
+        self.assertEqual(self.project.ranker.trained_phase, "bootstrap")
+        self.assertEqual(self.project.model_phase, "bootstrap")
+
+    def test_bootstrap_logs_start_counts_before_training(self):
+        self.project._tokenizer_texts = ["Import one.", "Import two."]
+        self.project._approved_texts = ["Import two."]
+
+        with self.assertLogs(background.logger, level="INFO") as logs:
+            background.train_project_models(self.project)
+
+        messages = "\n".join(logs.output)
+        self.assertIn("Training decision: phase=bootstrap", messages)
+        self.assertIn("Bootstrap training starting: 2 tokenizer sentences", messages)
+
+    def test_final_retrain_runs_only_after_every_import_is_reviewed(self):
+        self.project._tokenizer_texts = ["Import one."]
+        self.project._approved_texts = ["Approved one."]
+        self.project._all_import_reviewed = False
+
+        background.train_project_models(self.project)
+        self.assertEqual(self.project.ranker.trained_phase, "bootstrap")
+        self.assertEqual(self.project.model_phase, "bootstrap")
+
+        self.project._all_import_reviewed = True
+        background.train_project_models(self.project)
+
+        self.assertEqual(self.project.ranker.train_count, 2)
+        self.assertEqual(
+            self.project.ranker.trained_texts, ["Approved one."],
+        )
+        self.assertEqual(self.project.ranker.trained_phase, "approved_only")
+        self.assertEqual(self.project.model_phase, "approved_only")
+
+    def test_approved_only_corrections_stay_on_approved_corpus(self):
+        self.project.config["model_phase"] = "approved_only"
+        self.project._tokenizer_texts = ["Import must not be used."]
+        self.project._approved_texts = ["Approved corrected."]
+
+        background.train_project_models(self.project)
+
+        self.assertEqual(self.project.ranker.trained_texts, ["Approved corrected."])
+        self.assertEqual(self.project.ranker.trained_phase, "approved_only")
+        self.assertEqual(self.project.model_phase, "approved_only")
+
+    def test_empty_approved_keeps_last_trained_pair(self):
+        self.project.config["model_phase"] = "approved_only"
+        self.project._approved_texts = []
+        self.project.ranker._has_trained_pair = True
+
+        background.train_project_models(self.project)
+
+        self.assertEqual(self.project.ranker.train_count, 0)
+        self.assertEqual(self.project.model_phase, "approved_only")
+
+    def test_empty_approved_without_pair_builds_import_only_morfessor(self):
+        self.project._tokenizer_texts = ["Import only."]
+        self.project._approved_texts = []
+        self.project.ranker._has_trained_pair = False
+
+        background.train_project_models(self.project)
+
+        self.assertEqual(self.project.ranker.train_count, 1)
+        self.assertEqual(self.project.ranker.trained_texts, ["Import only."])
+        self.assertEqual(self.project.ranker.trained_approved, [])
+        self.assertEqual(self.project.ranker.trained_phase, "bootstrap")
+
+    def test_unmatched_approved_aborts_rebuild_before_training(self):
+        state = project.ProjectState("Demo")
+        state._sentences = [_sentence("book.pdf", "nested/book.pdf", 2, 1)]
+        state.tagged_data = [{
+            "corrected": "Unmatched.",
+            "rejected": False,
+            "source": {
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 9,
+                "sentence_index": 1,
+            },
+        }]
+        state.ranker = _FakeRanker()
+        state._dispatched_indices = set()
+        state._rebuilding = False
+
+        with mock.patch.object(background, "save_crashing") as save_crashing:
+            background.background_rebuild(state)
+
+        save_crashing.assert_not_called()
+        self.assertEqual(state.ranker.train_count, 0)
+
+
+class _RecordingTrainer:
+    def __init__(self):
+        self.calls = []
+        self.morfessor = _FakeMorfessor()
+        self.sp = types.SimpleNamespace(name="sp-model")
+        self.klm_morph = _FakeKlm({"Approved. <w>": 10.0})
+        self.klm_sp = _FakeKlm({"Approved.": 100.0})
+
+    def train_morfessor_from_texts(self, texts):
+        self.calls.append(("morfessor", list(texts)))
+        return self.morfessor
+
+    def train_spm_from_texts(self, texts):
+        self.calls.append(("spm", list(texts)))
+        return self.sp
+
+    def train_morfessor_lm(self, texts):
+        self.calls.append(("morfessor_lm", list(texts)))
+        return self.klm_morph
+
+    def train_spm_lm(self, texts):
+        self.calls.append(("spm_lm", list(texts)))
+        return self.klm_sp
+
+
+class SentenceRankerPhaseTrainingTests(unittest.TestCase):
+    def test_bootstrap_trains_only_morfessor_and_approved_morph_lm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=tmp, tokenizer="morph")
+            trainer = _RecordingTrainer()
+            ranker._trainer_factory = lambda _models_dir: trainer
+
+            ranker._train_bootstrap(
+                ["Import one.", "Approved one."], ["Approved one."],
+            )
+
+        self.assertEqual(
+            trainer.calls,
+            [
+                ("morfessor", ["Import one.", "Approved one."]),
+                ("morfessor_lm", ["Approved one."]),
+            ],
+        )
+        self.assertIs(ranker._morfessor, trainer.morfessor)
+        self.assertIs(ranker._klm_morph, trainer.klm_morph)
+        self.assertTrue(ranker._use_perplexity)
+
+    def test_final_training_builds_morfessor_and_spm_but_scores_with_morfessor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=tmp, tokenizer="morph")
+            trainer = _RecordingTrainer()
+            ranker._trainer_factory = lambda _models_dir: trainer
+
+            ranker._train_approved_only(["Approved."])
+
+        self.assertEqual(
+            trainer.calls,
+            [
+                ("morfessor", ["Approved."]),
+                ("spm", ["Approved."]),
+                ("morfessor_lm", ["Approved."]),
+                ("spm_lm", ["Approved."]),
+            ],
+        )
+        self.assertEqual(ranker._tokenizer, "morph")
+        self.assertIs(ranker._sp, trainer.sp)
+        self.assertIs(ranker._klm, trainer.klm_sp)
+        expected = (0.7 * math.log(10.0) + 0.3 * 1) / 100.0
+        self.assertAlmostEqual(ranker.score_sentence("Approved.", set()), expected)
+
+    def test_empty_approved_bootstrap_uses_novelty_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=tmp, tokenizer="morph")
+            trainer = _RecordingTrainer()
+            ranker._trainer_factory = lambda _models_dir: trainer
+
+            ranker._train_bootstrap(["Import only."], [])
+
+        self.assertEqual(trainer.calls, [("morfessor", ["Import only."])])
+        self.assertIsNone(ranker._klm_morph)
+        self.assertFalse(ranker._use_perplexity)
+        self.assertEqual(ranker.score_sentence("Import only.", set()), 2 / 3)
+
+
+class ModelPhasePersistenceTests(unittest.TestCase):
+    def test_model_phase_defaults_to_bootstrap_and_persists_approved_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = project.ProjectState("Demo")
+            state.config_path = os.path.join(tmp, "config.json")
+            state.config = {
+                "ls_project_id": None,
+                "batch_size": 5,
+                "created_at": "",
+                "model_phase": "bootstrap",
+            }
+
+            self.assertEqual(state.model_phase, "bootstrap")
+            state.set_model_phase("approved_only")
+
+            with open(state.config_path, encoding="utf-8") as handle:
+                saved = json.load(handle)
+        self.assertEqual(saved["model_phase"], "approved_only")
+        self.assertEqual(state.model_phase, "approved_only")
 
 
 class ManualCorpusConfigTests(unittest.TestCase):

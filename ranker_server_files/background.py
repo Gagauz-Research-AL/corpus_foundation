@@ -1,30 +1,108 @@
 import json
+import logging
 import os
 import threading
 import time
 from datetime import datetime
 
 
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logger.addHandler(logging.StreamHandler())
+    logger.setLevel(logging.INFO)
+
+
 def start_background_rebuild(project):
     if project._rebuilding:
+        logger.info("[%s] Training already running; not starting another", project.name)
         return
+    logger.info("[%s] Scheduling background training", project.name)
     project._rebuilding = True
     t = threading.Thread(target=background_rebuild, args=(project,), daemon=True)
     t.start()
 
 
-def background_rebuild(project):
-    tagged_before = len(project.ranker._tagged_texts)
-    try:
-        if not tagged_before:
-            print(f"[{project.name}] Background rebuild: no tagged sentences, skipping")
-            project._rebuilding = False
-            return
+def train_project_models(project):
+    """Train models for the project's current phase."""
+    project.validate_approved_entries()
+    approved = project.approved_texts()
+    phase = project.model_phase
+    import_count = len(getattr(project, "_sentences", []) or [])
+    all_reviewed = project.all_import_reviewed()
+    logger.info(
+        "[%s] Training decision: phase=%s, imports=%s, approved=%s, all_import_reviewed=%s",
+        project.name, phase, import_count, len(approved), all_reviewed,
+    )
 
-        t0 = time.time()
-        project.ranker._train_models()
-        train_time = time.time() - t0
-        print(f"[{project.name}] Trained {len(project.ranker._tagged_texts)} sentences in {train_time:.2f}s")
+    if not approved and project.ranker.has_trained_pair():
+        logger.info(
+            "[%s] No approved sentences; keeping last trained Morfessor+KenLM pair",
+            project.name,
+        )
+        return
+
+    final_ready = phase == "bootstrap" and all_reviewed
+    if final_ready and approved:
+        started = time.time()
+        logger.info(
+            "[%s] Final approved-only training starting on %s approved sentences",
+            project.name, len(approved),
+        )
+        project.ranker._train_approved_only(approved)
+        project.set_model_phase("approved_only")
+        logger.info(
+            "[%s] Final approved-only training completed on %s approved sentences in %.2fs",
+            project.name, len(approved), time.time() - started,
+        )
+        return
+
+    if phase == "approved_only":
+        if approved:
+            started = time.time()
+            logger.info(
+                "[%s] Approved-only training starting on %s approved sentences",
+                project.name, len(approved),
+            )
+            project.ranker._train_approved_only(approved)
+            logger.info(
+                "[%s] Approved-only training completed on %s approved sentences in %.2fs",
+                project.name, len(approved), time.time() - started,
+            )
+        else:
+            logger.info(
+                "[%s] Approved-only phase has no approved sentences and no trained pair; "
+                "skipping training", project.name,
+            )
+        return
+
+    tokenizer_texts = project.tokenizer_texts()
+    if not tokenizer_texts:
+        logger.info("[%s] No tokenizer sentences; skipping training", project.name)
+        return
+
+    started = time.time()
+    logger.info(
+        "[%s] Bootstrap training starting: %s tokenizer sentences, "
+        "%s approved LM sentences",
+        project.name, len(tokenizer_texts), len(approved),
+    )
+    project.ranker._train_bootstrap(tokenizer_texts, approved)
+    logger.info(
+        "[%s] Bootstrap training completed on %s tokenizer sentences and "
+        "%s approved LM sentences in %.2fs",
+        project.name, len(tokenizer_texts), len(approved), time.time() - started,
+    )
+
+
+def background_rebuild(project):
+    revision_before = project.dataset_revision
+    logger.info(
+        "[%s] Background training started at dataset revision %s",
+        project.name, revision_before,
+    )
+    try:
+        train_project_models(project)
+        project.mark_dataset_trained(revision_before)
 
         new_scores = []
         new_crashing = []
@@ -38,7 +116,9 @@ def background_rebuild(project):
                 score = project.ranker.score_sentence(s["text"], project.known_words)
                 new_scores.append({"idx": s["index"], "score": score})
             except Exception as e:
-                print(f"[{project.name}] scoring crashed idx={s['index']}: {e}")
+                logger.warning(
+                    "[%s] scoring crashed idx=%s: %s", project.name, s["index"], e,
+                )
                 new_crashing.append({
                     "idx": s["index"],
                     "text": s["text"][:500],
@@ -55,14 +135,20 @@ def background_rebuild(project):
         save_crashing(project, new_crashing)
         score_time = time.time() - t1
 
-        print(f"[{project.name}] Scored {len(new_scores)} sentences in {score_time:.2f}s"
-              f" ({len(new_scores)/max(score_time, 0.001):.0f} sentences/s),"
-              f" {len(new_crashing)} crashed")
-    except Exception as e:
-        print(f"[{project.name}] Background rebuild failed: {e}")
+        logger.info(
+            "[%s] Scored %s sentences in %.2fs (%.0f sentences/s), %s crashed",
+            project.name, len(new_scores), score_time,
+            len(new_scores) / max(score_time, 0.001), len(new_crashing),
+        )
+    except Exception:
+        logger.exception("[%s] Background training failed", project.name)
     finally:
         project._rebuilding = False
-        if len(project.ranker._tagged_texts) > tagged_before:
+        if project.dataset_revision > revision_before:
+            logger.info(
+                "[%s] Dataset changed during training; scheduling another run",
+                project.name,
+            )
             start_background_rebuild(project)
 
 

@@ -3,18 +3,45 @@ import math
 import os
 from collections import Counter, defaultdict
 
-from tagger_files.utils import PUNCTUATION, extract_words, strip_tags
+from tagger_files.utils import (
+    ATOMIC_LM_TOKENS,
+    MORFESSOR_NUMBER_PLACEHOLDER,
+    PUNCTUATION,
+    extract_words,
+    is_numeric_token,
+    normalize_numbers_for_lm,
+    strip_tags,
+)
 
 
 def tokenize(text, sp_model):
     return " ".join(sp_model.encode_as_pieces(text))
 
 
+def novelty_fallback_score(novelty):
+    """Return a stable 0..1 score that grows with unseen-word count."""
+    return novelty / (1.0 + novelty)
+
+
+def _segment_morph(word, morfessor_model):
+    if MORFESSOR_NUMBER_PLACEHOLDER not in word:
+        segs, _ = morfessor_model.viterbi_segment(word)
+        return segs
+
+    segs = []
+    for index, part in enumerate(word.split(MORFESSOR_NUMBER_PLACEHOLDER)):
+        if index:
+            segs.append(MORFESSOR_NUMBER_PLACEHOLDER)
+        if part:
+            part_segs, _ = morfessor_model.viterbi_segment(part)
+            segs.extend(part_segs)
+    return segs
+
+
 def tokenize_morph(text, morfessor_model):
     result = []
     for word in text.strip().split():
-        segs, _ = morfessor_model.viterbi_segment(word)
-        result.extend(segs + ["<w>"])
+        result.extend(_segment_morph(word, morfessor_model) + ["<w>"])
     return " ".join(result)
 
 
@@ -26,15 +53,36 @@ class SentenceScorer:
         self.known_roots = set()
         self.known_morphs = set()
 
-    def score_sentence(self, text, known_words_set, use_perplexity, klm_morph, morfessor):
+    def score_sentence_details(self, text, known_words_set, use_perplexity,
+                               klm_morph, morfessor):
         clean = strip_tags(text)
         words = extract_words(clean)
         novelty = len(words - known_words_set)
+        details = {
+            "score": None,
+            "mode": "novelty_fallback",
+            "unique_words": len(words),
+            "novelty": novelty,
+            "novelty_ratio": novelty / max(1, len(words)),
+            "sentence_perplexity": None,
+        }
         if use_perplexity and klm_morph:
-            tokenized = tokenize_morph(clean, morfessor)
+            normalized = normalize_numbers_for_lm(clean, MORFESSOR_NUMBER_PLACEHOLDER)
+            tokenized = tokenize_morph(normalized, morfessor)
             perp = klm_morph.perplexity(tokenized)
-            return (0.7 * math.log(max(perp, 1.0)) + 0.3 * novelty) / 100.0
-        return 1.0 / (1.0 + novelty)
+            details["mode"] = "morfessor+kenlm"
+            details["sentence_perplexity"] = perp
+            details["score"] = (
+                0.7 * math.log(max(perp, 1.0)) + 0.3 * novelty
+            ) / 100.0
+        else:
+            details["score"] = novelty_fallback_score(novelty)
+        return details
+
+    def score_sentence(self, text, known_words_set, use_perplexity, klm_morph, morfessor):
+        return self.score_sentence_details(
+            text, known_words_set, use_perplexity, klm_morph, morfessor,
+        )["score"]
 
     def score_word_morph(self, word, morfessor):
         segs, _ = morfessor.viterbi_segment(word)
@@ -65,10 +113,14 @@ class SentenceScorer:
         all_new_morphs = set()
         new_roots = set()
         tokenized_parts = []
+        normalized = normalize_numbers_for_lm(clean_text, MORFESSOR_NUMBER_PLACEHOLDER)
 
-        for word in clean_text.split():
+        for word in normalized.split():
             word = word.strip(''.join(PUNCTUATION))
-            if not word or word.isdigit():
+            if not word:
+                continue
+            if MORFESSOR_NUMBER_PLACEHOLDER in word:
+                tokenized_parts.extend(_segment_morph(word, morfessor) + ["<w>"])
                 continue
             word_score, new_morphs, root, is_new_root, segs = self.score_word_morph(word, morfessor)
             total_score += word_score
@@ -99,6 +151,10 @@ class SentenceScorer:
 
         for text in tagged_texts:
             for word in text.split():
+                if is_numeric_token(word):
+                    continue
+                if any(placeholder in word for placeholder in ATOMIC_LM_TOKENS):
+                    continue
                 segs, _ = morfessor.viterbi_segment(word)
                 if not segs:
                     continue
