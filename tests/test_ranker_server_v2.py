@@ -91,6 +91,7 @@ from ranker_server_files import background, config as ranker_config
 from ranker_server_files import dispatch, handlers, manual_corpus, project
 from tagger_files.scorer import novelty_fallback_score
 from tagger_files.sentence_ranker import SentenceRanker
+from tagger_files.utils import TOKENIZATION_VERSION, TOKENIZATION_VERSION_FILE
 
 
 class _FakeRanker:
@@ -391,7 +392,7 @@ class LoadOrCreateTests(unittest.TestCase):
 
         ranker._use_perplexity = True
         ranker._morfessor = _FakeMorfessor()
-        ranker._klm_morph = _FakeKlm({"Ana <w> Sözü <w> bir. <w>": 10.0})
+        ranker._klm_morph = _FakeKlm({"Ana <w> Sözü <w> bir <w>": 10.0})
         expected = (0.7 * math.log(10.0) + 0.3 * 3) / 100.0
         self.assertAlmostEqual(
             ranker.score_sentence("Ana Sözü bir.", set()), expected,
@@ -1106,7 +1107,7 @@ class ScoreDetailsTests(unittest.TestCase):
             ranker._use_perplexity = True
             ranker._morfessor = _FakeMorfessor()
             ranker._klm_morph = _FakeKlm(
-                {"Ana <w> Sözü <w> bir. <w>": 10.0},
+                {"Ana <w> Sözü <w> bir <w>": 10.0},
             )
 
             details = ranker.score_sentence_details("Ana Sözü bir.", set())
@@ -1160,6 +1161,30 @@ class WordPerplexityHelperTests(unittest.TestCase):
         self.assertEqual(entries[0]["word"], "19-da")
         self.assertEqual(entries[0]["tokenized"], "<|number|>-da")
         self.assertEqual(entries[0]["perplexity"], 5.0)
+
+    def test_word_perplexities_strips_outer_punctuation(self):
+        ranker = types.SimpleNamespace(
+            _tokenizer="morph",
+            _morfessor=_FakeMorfessor(),
+            _klm_morph=_FakeKlm({"word <w>": 2.5, "next <w>": 3.0}),
+        )
+
+        entries = handlers._word_perplexities('"word," (next).', ranker)
+
+        self.assertEqual([e["word"] for e in entries], ["word", "next"])
+        self.assertEqual([e["perplexity"] for e in entries], [2.5, 3.0])
+
+    def test_word_perplexities_skips_punctuation_only_tokens(self):
+        ranker = types.SimpleNamespace(
+            _tokenizer="morph",
+            _morfessor=_FakeMorfessor(),
+            _klm_morph=_FakeKlm({"this <w>": 2.5}),
+        )
+
+        entries = handlers._word_perplexities("... this --", ranker)
+
+        self.assertEqual([e["word"] for e in entries], ["this"])
+        self.assertEqual(entries[0]["perplexity"], 2.5)
 
     def test_word_perplexities_uses_scoring_state_snapshot(self):
         ranker = types.SimpleNamespace(
@@ -1658,6 +1683,11 @@ class PersistedModelLoadTests(unittest.TestCase):
         for name in ("morfessor.pickle", "klm_morph.bin"):
             with open(os.path.join(models_dir, name), "wb") as handle:
                 handle.write(b"model")
+        with open(
+            os.path.join(models_dir, TOKENIZATION_VERSION_FILE),
+            "w", encoding="utf-8",
+        ) as handle:
+            handle.write(TOKENIZATION_VERSION + "\n")
         return models_dir
 
     def test_loads_persisted_pair_and_scores_with_it(self):
@@ -1666,7 +1696,7 @@ class PersistedModelLoadTests(unittest.TestCase):
             ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
             trainer = _PersistedModelTrainer(
                 morfessor=_FakeMorfessor(),
-                klm=_FakeKlm({"Approved. <w>": 10.0}),
+                klm=_FakeKlm({"Approved <w>": 10.0}),
             )
             ranker._trainer = trainer
 
@@ -1676,6 +1706,25 @@ class PersistedModelLoadTests(unittest.TestCase):
         self.assertTrue(loaded)
         self.assertEqual(details["mode"], "morfessor+kenlm")
         self.assertEqual(details["sentence_perplexity"], 10.0)
+
+    def test_rejects_persisted_pair_without_matching_tokenization_version(self):
+        for marker in (None, "1"):
+            with self.subTest(marker=marker):
+                with tempfile.TemporaryDirectory() as tmp:
+                    models_dir = self._make_model_files(tmp)
+                    marker_path = os.path.join(
+                        models_dir, TOKENIZATION_VERSION_FILE,
+                    )
+                    if marker is None:
+                        os.remove(marker_path)
+                    else:
+                        with open(marker_path, "w", encoding="utf-8") as handle:
+                            handle.write(marker + "\n")
+                    ranker = SentenceRanker(
+                        models_dir=models_dir, tokenizer="morph",
+                    )
+
+                    self.assertFalse(ranker.load_persisted_models())
 
     def test_missing_or_failed_load_keeps_fallback_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1735,9 +1784,13 @@ class StagedTrainingTests(unittest.TestCase):
                 packed = handle.read()
             with open(os.path.join(models_dir, "klm_morph.bin")) as handle:
                 lm = handle.read()
+            marker_exists = os.path.exists(
+                os.path.join(models_dir, TOKENIZATION_VERSION_FILE)
+            )
 
         self.assertEqual(packed, "new-morfessor")
         self.assertEqual(lm, "new-klm")
+        self.assertTrue(marker_exists)
         self.assertIsNot(state["morfessor"], old_morfessor)
         self.assertIsNot(state["klm_morph"], old_klm)
         self.assertTrue(state["use_perplexity"])
@@ -1918,7 +1971,7 @@ class _RecordingTrainer:
         self.calls = []
         self.morfessor = _FakeMorfessor()
         self.sp = types.SimpleNamespace(name="sp-model")
-        self.klm_morph = _FakeKlm({"Approved. <w>": 10.0})
+        self.klm_morph = _FakeKlm({"Approved <w>": 10.0})
         self.klm_sp = _FakeKlm({"Approved.": 100.0})
 
     def train_morfessor_from_texts(self, texts):

@@ -6,8 +6,10 @@ from tagger_files.utils import (
     SPM_NUMBER_PLACEHOLDER,
     extract_words,
     is_numeric_token,
+    normalize_lm_text,
     normalize_numbers_for_lm,
     replace_numeric_token,
+    strip_outer_punctuation,
 )
 
 
@@ -103,6 +105,28 @@ class NumberNormalizationTests(unittest.TestCase):
             "数s.",
         )
 
+    def test_strip_outer_punctuation_keeps_internal_marks(self):
+        cases = {
+            "word,": "word",
+            '"word"': "word",
+            "(word).": "word",
+            "19-da": "19-da",
+            "2024-cı": "2024-cı",
+            "...": "",
+        }
+        for token, expected in cases.items():
+            with self.subTest(token=token):
+                self.assertEqual(strip_outer_punctuation(token), expected)
+
+    def test_normalize_lm_text_strips_outer_punctuation_and_numbers(self):
+        self.assertEqual(
+            normalize_lm_text(
+                '"Paası" 1615gr, 2024. (19-da) ...',
+                SPM_NUMBER_PLACEHOLDER,
+            ),
+            "Paası <|number|>gr <|number|> <|number|>-da",
+        )
+
     def test_extract_words_skips_numbers_and_placeholders(self):
         words = extract_words(
             "Ana 19-da, 1615gr COVID-19 2024. 3D 15th "
@@ -135,8 +159,8 @@ class NumberNormalizationTests(unittest.TestCase):
         )
 
         self.assertEqual(first, second)
-        self.assertEqual(klm.seen[0], "Paası <w> 数 <w> ley. <w>")
-        self.assertEqual(klm.seen[1], "Paası <w> 数 <w> ley. <w>")
+        self.assertEqual(klm.seen[0], "Paası <w> 数 <w> ley <w>")
+        self.assertEqual(klm.seen[1], "Paası <w> 数 <w> ley <w>")
 
     def test_legacy_morph_score_keeps_affixes_in_lm_text(self):
         scorer = SentenceScorer()
@@ -225,19 +249,19 @@ class TrainerNumberNormalizationTests(unittest.TestCase):
             models = trainer.train(["Paası 2024 ley.", "19-da 1615gr"])
 
             trainer.train_klm_morph.assert_called_once_with(
-                ["Paası 数 ley.", "数-da 数gr"],
+                ["Paası 数 ley", "数-da 数gr"],
             )
             self.assertEqual(models, {"morfessor": "morfessor", "klm_morph": "klm"})
             with open(os.path.join(tmp, "train.txt"), encoding="utf-8") as f:
                 self.assertEqual(
                     f.read().splitlines(),
-                    ["Paası 数 ley.", "数-da 数gr"],
+                    ["Paası 数 ley", "数-da 数gr"],
                 )
 
             trainer.train_klm_morph.reset_mock()
             trainer.train(["Paası 2025 ley.", "20-da"])
             trainer.train_klm_morph.assert_called_once_with(
-                ["Paası 数 ley.", "数-da"],
+                ["Paası 数 ley", "数-da"],
             )
 
     def test_morph_training_saves_morfessor_model(self):
@@ -272,7 +296,7 @@ class TrainerNumberNormalizationTests(unittest.TestCase):
             models = trainer.train(["Paası 2024 ley.", "19-da 1615gr"])
 
             trainer.train_klm.assert_called_once_with(
-                ["Paası <|number|> ley.", "<|number|>-da <|number|>gr"],
+                ["Paası <|number|> ley", "<|number|>-da <|number|>gr"],
             )
             self.assertEqual(models, {"sp": "sp", "klm": "klm"})
 

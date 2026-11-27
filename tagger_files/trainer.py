@@ -12,7 +12,7 @@ from tagger_files.scorer import tokenize, tokenize_morph
 from tagger_files.utils import (
     MORFESSOR_NUMBER_PLACEHOLDER,
     SPM_NUMBER_PLACEHOLDER,
-    normalize_numbers_for_lm,
+    normalize_lm_text,
 )
 
 _KENLM_BIN = "lm_validator/kenlm/build/bin"
@@ -54,7 +54,7 @@ class SentenceTrainer:
         logger.info("Starting Morfessor tokenizer training on %s sentences", len(texts))
         started = time.time()
         normalized = [
-            normalize_numbers_for_lm(text, MORFESSOR_NUMBER_PLACEHOLDER)
+            normalize_lm_text(text, MORFESSOR_NUMBER_PLACEHOLDER)
             for text in texts
         ]
         train_file = self.write_train_file(normalized)
@@ -69,7 +69,7 @@ class SentenceTrainer:
         logger.info("Starting SPM tokenizer training on %s sentences", len(texts))
         started = time.time()
         normalized = [
-            normalize_numbers_for_lm(text, SPM_NUMBER_PLACEHOLDER)
+            normalize_lm_text(text, SPM_NUMBER_PLACEHOLDER)
             for text in texts
         ]
         train_file = self.write_train_file(normalized, "train_spm.txt")
@@ -84,7 +84,7 @@ class SentenceTrainer:
         logger.info("Starting Morfessor KenLM training on %s sentences", len(texts))
         started = time.time()
         normalized = [
-            normalize_numbers_for_lm(text, MORFESSOR_NUMBER_PLACEHOLDER)
+            normalize_lm_text(text, MORFESSOR_NUMBER_PLACEHOLDER)
             for text in texts
         ]
         model = self.train_klm_morph(normalized)
@@ -98,7 +98,7 @@ class SentenceTrainer:
         logger.info("Starting SPM KenLM training on %s sentences", len(texts))
         started = time.time()
         normalized = [
-            normalize_numbers_for_lm(text, SPM_NUMBER_PLACEHOLDER)
+            normalize_lm_text(text, SPM_NUMBER_PLACEHOLDER)
             for text in texts
         ]
         model = self.train_klm(normalized)

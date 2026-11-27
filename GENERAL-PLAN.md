@@ -7,7 +7,7 @@ without the original conversation. Read it fully before touching code.
 
 Status: core Stages 1-5 are implemented and the corpus artifacts have been
 regenerated (155 files, 44,348 exported tasks, 0 inline XML tags). The full test
-suite passes (172 tests). `relative_path` is implemented in Stages 1-2 and flows
+suite passes (177 tests). `relative_path` is implemented in Stages 1-2 and flows
 through Stage 5 into ranker task data. Stage 2 is byte-for-byte idempotent across
 reruns. The manual review schema (§22.2) is implemented: `original` /
 `corrected`, `source`, one file for approved and rejected records, no legacy
@@ -19,16 +19,19 @@ tag-click replacement prefill is committed in text-tagger `10f0c89` and confirme
 by the user on 2026-11-26. §36 manual-corpus singleton/durable writes and §38
 `/push` setup recovery are committed in parent `c3932ec`; their text-tagger-side
 counterparts, plus §37 reject-approved/strict-NACK behavior, are committed in
-text-tagger `ffebaa1`. Automated checks currently pass (172 parent tests, 67
+text-tagger `ffebaa1`. Automated checks currently pass (177 parent tests, 74
 text-tagger tests) and the user confirmed the behavior on 2026-11-27. §35 (number
 normalization for perplexity), §39 (initial training), and §40 (Morfessor model
 persistence) are implemented and verified on 2026-11-27 with no commit made.
 §41 (bootstrap/final training split) is implemented and supersedes §39's KenLM
 corpus decision. §42 (startup model reuse and atomic model swap) is implemented.
 §43 (approved tag coordinates relative to corrected text) is implemented,
-verified, and user-confirmed working on 2026-11-27 with no commit made. Remaining
-work is the rest of the downstream backlog (Sections 20-34 except §31, which is
-deferred). Section 15 records the resolved OPEN decisions.
+verified, and user-confirmed working on 2026-11-27 with no commit made. §44
+(action-required “Tags left” count) and §45 (punctuation-free LM tokenization and
+per-word logging) are implemented and verified on 2026-11-27 with no commit
+made. Remaining work is the rest of the downstream backlog (Sections 20-34
+except §31, which is deferred) plus the §46 webhook/buffer investigation.
+Section 15 records the resolved OPEN decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
 This file is the permanent progress ledger.
@@ -1207,6 +1210,18 @@ After each stage, report:
   reviewed text; ranker-server stores received tags verbatim. `entry.original`
   remains the raw sentence for posterity, and old tags remain recoverable from
   `labelstudio_import_v2.json` if ever needed.
+- §44 is implemented and verified on 2026-11-27 with no commit made. The user
+  granted a new one-off exception for `/workspace/text-tagger` §44 work only.
+  Action-required types are `hyphenised`, `romanism`, and
+  `hyphenated-multi-variant`; all three “Tags left” displays use the action
+  count; unknown/manual types remain optional.
+- §45 is implemented and verified on 2026-11-27 with no commit made. Outer ASCII
+  punctuation is stripped for per-word logging, sentence scoring, tokenizer
+  training, and LM training. Internal punctuation is retained, the stored text
+  is unchanged, and tokenization version `2` forces a retrain of old models.
+- §46 was recorded as backlog on 2026-11-27. Buffered review writes must be
+  accepted during active training; the webhook must not return 500 from
+  post-persist retrain/dispatch side effects. Investigation is still open.
 - Next feature is not selected.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
@@ -2115,3 +2130,168 @@ Risks / follow-ups:
   final-text-relative stored tags. The user accepted this as minor.
 - Existing manual-corpus entries with wrong tag originals are not migrated
   automatically.
+
+## 44. Text-tagger: action-required tag count in “Tags left” (implemented)
+
+Status: implemented and verified on 2026-11-27; no commit made. Text-tagger
+Python suite passes 74 tests and all Node logic tests pass. Parent suite remains
+at 177 tests.
+
+Problem:
+- The hero, backlog summary, and footer “Tags left” values summed every tag on
+  pending jobs, including informational, auto-resolved, and manually added tags.
+- The same total was exposed as `tag_count`; there was no action-filtered count.
+
+Decision:
+- `tag_rules.json` now has an `action_required` list. The initial configured
+  types are `hyphenised`, `romanism`, and `hyphenated-multi-variant`.
+- Only configured types count as action-required. Unlisted types, including
+  future manually added tags, are optional by default.
+- All three “Tags left” displays use the action count. Per-item “N tags” and the
+  document tag total remain total counts.
+- Missing or invalid config falls back to the same three default types.
+
+Implementation:
+- `/workspace/text-tagger/tag_rules.json`: added `action_required`.
+- `/workspace/text-tagger/server.py`: added defaults, `load_action_required_tags`,
+  `ACTION_REQUIRED_TAGS`, exposed `action_required_tags` from `/api/ui-config`,
+  added `action_tag_count` to job summaries, and returned it from
+  `/api/job/<id>/tags`.
+- `/workspace/text-tagger/backlog.py`: added `tags_action_count` and
+  `task_action_tag_count`; job summaries now include `action_tag_count`.
+- `/workspace/text-tagger/static/logic.js`: added `actionTagCount` and
+  `pendingActionTagCount`; queue items retain `action_tag_count`.
+- `/workspace/text-tagger/static/index.html`: loads `action_required_tags`,
+  uses action count for `tagsLeft`, and refreshes both counts after local edits,
+  tag persistence, and approval. No `/api/result` shape change was needed.
+- `/workspace/text-tagger/README.md`: documents the config and counters.
+
+Tests:
+- Config parsing: case normalization, missing key, malformed value.
+- `/api/ui-config` exposes the configured action types.
+- Job summaries and tag-update responses return total and action counts.
+- Backlog helpers count only configured types and ignore unknown/manual types.
+- Node tests cover action totals, approved/skipped exclusion, null counts, queue
+  defaults, and unknown optional types.
+- Verification commands:
+  ```bash
+  cd /workspace/text-tagger
+  python3 -m unittest discover -v
+  node static/logic.test.js
+  ```
+
+Acceptance:
+- Hero, backlog summary, and footer show action-required tags only.
+- Per-item and document tag displays still show total tags.
+- Editing tags updates the hero count immediately.
+- Unknown/manual tags do not inflate “Tags left”.
+
+## 45. Ranker-server: per-word perplexity and LM punctuation (implemented)
+
+Status: implemented and verified on 2026-11-27; no commit made. Parent suite
+passes 177 tests.
+
+Problem:
+- With `RANKER_DEBUG_WORD_PERPLEXITY=1`, `/predict` logged a compact map such as
+  `word,=2.31, next.=4.10`.
+- Punctuation attached to the source token stayed attached during per-word
+  tokenization and logging.
+- Sentence-level perplexity, tokenizer training, and LM training also retained
+  outer punctuation on whitespace tokens, so the diagnostic was inconsistent.
+
+Decision:
+- Strip outer ASCII punctuation from each whitespace token before per-word
+  logging, sentence scoring, Morfessor/SPM tokenizer training, and KenLM
+  training.
+- Preserve meaningful internal punctuation such as `19-da`, `2024-cı`,
+  apostrophes, and URL/email internals. Skip punctuation-only tokens.
+- Do not modify the stored sentence text; punctuation remains visible in review.
+- Keep the existing score formula and known-word/novelty behavior unchanged.
+- Bump tokenization to version `2`; persisted models require a matching
+  `models/tokenization_version.txt` marker or the server retrains.
+
+Implementation:
+- `tagger_files/utils.py`: added `TOKENIZATION_VERSION`,
+  `TOKENIZATION_VERSION_FILE`, `strip_outer_punctuation()`, and
+  `normalize_lm_text()`.
+- `tagger_files/scorer.py`: sentence-level and legacy morph scoring use
+  `normalize_lm_text()`.
+- `tagger_files/sentence_ranker.py`: `_perplexity()` uses `normalize_lm_text()`;
+  persisted-model loading checks the tokenization marker; all successful training
+  paths write it.
+- `tagger_files/trainer.py`: all Morfessor/SPM tokenizer and KenLM corpora use
+  `normalize_lm_text()`.
+- `ranker_server_files/handlers.py`: `_word_perplexities()` strips outer
+  punctuation, logs the cleaned word, and skips punctuation-only tokens.
+- `README.md`: documents punctuation-free LM tokenization and model-marker
+  retraining.
+
+Tests:
+- `_word_perplexities("word, next.")` returns `word` and `next`; formatting emits
+  `word=score`, not `word,=score`.
+- Quotes, brackets, dots, and punctuation-only tokens are handled safely.
+- Numeric tokens such as `19-da` keep their meaningful internal punctuation.
+- Punctuation variants produce identical LM tokenization and scoring.
+- Training corpora for both tokenizers and both LMs are punctuation-free.
+- Persisted models load only with the current marker; missing or mismatched
+  markers force retraining.
+- Verification:
+  ```bash
+  PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+  ```
+
+Acceptance:
+- Per-word diagnostics no longer include attached outer punctuation.
+- Sentence scoring and tokenizer/LM training use the same normalization.
+- Existing models are not silently reused after the tokenization change.
+- A fresh retrain is required after deployment; the marker enforces it.
+
+## 46. Ranker-server: review webhook must accept during training (investigate)
+
+Status: backlog; recorded 2026-11-27. Not implemented.
+
+Symptom:
+- Approving or rejecting a sentence in text-tagger while ranker training is active
+  can return HTTP 500.
+- Ranker logs `Training already running; not starting another`.
+- Manual-corpus buffered mode is enabled.
+
+Expected:
+- Buffered mode accepts the review record immediately in memory.
+- Training must not reject or block an incoming review record.
+- The webhook returns 2xx after acceptance.
+- If training is already running, the new data marks the dataset revision dirty
+  and the current background run schedules another rebuild when it finishes.
+- Retrain/dispatch side effects must not turn an accepted record into HTTP 500.
+
+Current suspect:
+- `_maybe_retrain_after_manual_change()` runs synchronously inside `/webhook`:
+  `sync_dispatched()` and `dispatch_batch()` call Label Studio before
+  `start_background_rebuild()`.
+- text-tagger uses a 5-second `/webhook` proxy timeout; a slow Label Studio
+  sync/import can be mapped to HTTP 500 by the text-tagger proxy even though the
+  manual record was already accepted.
+- Post-persist scheduling exceptions are not isolated from the webhook response.
+
+Investigation:
+- Capture the ranker traceback for the 500 and confirm whether the request was
+  `/webhook` or `/push`.
+- Verify whether the manual record exists in memory and in
+  `manual_tagged_corpus.json` after the 500.
+- Check request/log timestamps for text-tagger timeout versus ranker completion.
+
+Proposed fix:
+- Persist/accept the record first and return 2xx immediately.
+- Move `sync_dispatched()` / `dispatch_batch()` out of the webhook path.
+- Run post-training dispatch in the background worker after training/scoring, or
+  in a non-blocking post-ingest worker.
+- Guard post-persist retrain scheduling so side-effect failures are logged but do
+  not fail the accepted webhook.
+- Keep buffered-mode semantics unchanged: in-memory acceptance first, durable
+  flush later.
+
+Tests:
+- Webhook returns 201 while `_rebuilding` is true.
+- Webhook returns 201 when post-persist scheduling raises.
+- Buffered upsert accepts the record during training and marks it pending.
+- Dataset revision change during training schedules another background run.

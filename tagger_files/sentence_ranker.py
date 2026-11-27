@@ -11,8 +11,10 @@ from tagger_files.sentence_splitter import _split_sentences
 from tagger_files.trainer import SentenceTrainer
 from tagger_files.utils import (
     SPM_NUMBER_PLACEHOLDER,
+    TOKENIZATION_VERSION,
+    TOKENIZATION_VERSION_FILE,
     extract_words,
-    normalize_numbers_for_lm,
+    normalize_lm_text,
     strip_tags,
 )
 
@@ -86,6 +88,31 @@ class SentenceRanker:
         os.makedirs(parent, exist_ok=True)
         return tempfile.mkdtemp(prefix=".models-staging-", dir=parent)
 
+    def _write_tokenization_marker(self):
+        os.makedirs(self._models_dir, exist_ok=True)
+        path = os.path.join(self._models_dir, TOKENIZATION_VERSION_FILE)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(TOKENIZATION_VERSION + "\n")
+
+    def _has_current_tokenization_marker(self):
+        path = os.path.join(self._models_dir, TOKENIZATION_VERSION_FILE)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                version = f.read().strip()
+        except OSError:
+            logger.info(
+                "Persisted models in %s have no tokenization version; retraining",
+                self._models_dir,
+            )
+            return False
+        if version != TOKENIZATION_VERSION:
+            logger.info(
+                "Persisted models use tokenization version %r; expected %r; retraining",
+                version, TOKENIZATION_VERSION,
+            )
+            return False
+        return True
+
     def _publish_staging(self, staging_dir, remove_names=()):
         os.makedirs(self._models_dir, exist_ok=True)
         for name in sorted(os.listdir(staging_dir)):
@@ -98,6 +125,7 @@ class SentenceRanker:
                 os.remove(os.path.join(self._models_dir, name))
             except FileNotFoundError:
                 pass
+        self._write_tokenization_marker()
 
     def get_scoring_state(self):
         with self._model_lock:
@@ -113,6 +141,8 @@ class SentenceRanker:
     def load_persisted_models(self):
         morfessor_path = os.path.join(self._models_dir, "morfessor.pickle")
         klm_path = os.path.join(self._models_dir, "klm_morph.bin")
+        if not self._has_current_tokenization_marker():
+            return False
         if not (os.path.exists(morfessor_path) and os.path.exists(klm_path)):
             return False
         try:
@@ -167,6 +197,7 @@ class SentenceRanker:
     def _train_models(self, texts=None):
         texts = self._tagged_texts if texts is None else texts
         models = self._trainer.train(texts)
+        self._write_tokenization_marker()
         with self._model_lock:
             if self._tokenizer == "spm":
                 self._sp = models.get("sp")
@@ -229,7 +260,7 @@ class SentenceRanker:
         return self.score_sentence_details(text, known_words_set)["score"]
 
     def _perplexity(self, text):
-        normalized = normalize_numbers_for_lm(strip_tags(text), SPM_NUMBER_PLACEHOLDER)
+        normalized = normalize_lm_text(strip_tags(text), SPM_NUMBER_PLACEHOLDER)
         return self._klm.perplexity(tokenize(normalized, self._sp))
 
     def get_next(self, known_words_set):

@@ -6,10 +6,9 @@ from collections import Counter, defaultdict
 from tagger_files.utils import (
     ATOMIC_LM_TOKENS,
     MORFESSOR_NUMBER_PLACEHOLDER,
-    PUNCTUATION,
     extract_words,
     is_numeric_token,
-    normalize_numbers_for_lm,
+    normalize_lm_text,
     strip_tags,
 )
 
@@ -67,7 +66,7 @@ class SentenceScorer:
             "sentence_perplexity": None,
         }
         if use_perplexity and klm_morph:
-            normalized = normalize_numbers_for_lm(clean, MORFESSOR_NUMBER_PLACEHOLDER)
+            normalized = normalize_lm_text(clean, MORFESSOR_NUMBER_PLACEHOLDER)
             tokenized = tokenize_morph(normalized, morfessor)
             perp = klm_morph.perplexity(tokenized)
             details["mode"] = "morfessor+kenlm"
@@ -113,12 +112,9 @@ class SentenceScorer:
         all_new_morphs = set()
         new_roots = set()
         tokenized_parts = []
-        normalized = normalize_numbers_for_lm(clean_text, MORFESSOR_NUMBER_PLACEHOLDER)
+        normalized = normalize_lm_text(clean_text, MORFESSOR_NUMBER_PLACEHOLDER)
 
         for word in normalized.split():
-            word = word.strip(''.join(PUNCTUATION))
-            if not word:
-                continue
             if MORFESSOR_NUMBER_PLACEHOLDER in word:
                 tokenized_parts.extend(_segment_morph(word, morfessor) + ["<w>"])
                 continue

@@ -13,7 +13,8 @@ from tagger_files.scorer import tokenize, tokenize_morph
 from tagger_files.utils import (
     MORFESSOR_NUMBER_PLACEHOLDER,
     SPM_NUMBER_PLACEHOLDER,
-    normalize_numbers_for_lm,
+    normalize_lm_text,
+    strip_outer_punctuation,
 )
 
 logger = logging.getLogger(__name__)
@@ -261,14 +262,17 @@ def _word_perplexities(text, ranker):
         model = state.get("morfessor")
 
     entries = []
-    for word in text.split():
+    for raw_word in text.split():
+        word = strip_outer_punctuation(raw_word)
+        if not word:
+            continue
         tokenized = None
         if model is not None:
             if mode == "morph":
-                normalized = normalize_numbers_for_lm(word, MORFESSOR_NUMBER_PLACEHOLDER)
+                normalized = normalize_lm_text(word, MORFESSOR_NUMBER_PLACEHOLDER)
                 tokenized = tokenize_morph(normalized, model)
             else:
-                normalized = normalize_numbers_for_lm(word, SPM_NUMBER_PLACEHOLDER)
+                normalized = normalize_lm_text(word, SPM_NUMBER_PLACEHOLDER)
                 tokenized = tokenize(normalized, model)
         perplexity = None
         if klm is not None and tokenized:

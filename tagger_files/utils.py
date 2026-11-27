@@ -6,6 +6,8 @@ PUNCTUATION = set(string.punctuation)
 
 MORFESSOR_NUMBER_PLACEHOLDER = "数"
 SPM_NUMBER_PLACEHOLDER = "<|number|>"
+TOKENIZATION_VERSION = "2"
+TOKENIZATION_VERSION_FILE = "tokenization_version.txt"
 ATOMIC_LM_TOKENS = frozenset({
     MORFESSOR_NUMBER_PLACEHOLDER,
     SPM_NUMBER_PLACEHOLDER,
@@ -62,6 +64,21 @@ def normalize_numbers_for_lm(text, placeholder):
         replace_numeric_token(token, placeholder)
         for token in text.split()
     )
+
+
+def strip_outer_punctuation(token):
+    _, core, _ = _split_outer_punctuation(token)
+    return core
+
+
+def normalize_lm_text(text, placeholder):
+    tokens = []
+    for raw_token in text.split():
+        token = strip_outer_punctuation(raw_token)
+        if not token:
+            continue
+        tokens.append(replace_numeric_token(token, placeholder))
+    return " ".join(tokens)
 
 
 def extract_words(text):
