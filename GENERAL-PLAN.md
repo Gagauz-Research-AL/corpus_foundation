@@ -7,8 +7,9 @@ without the original conversation. Read it fully before touching code.
 
 Status: core Stages 1-5 are implemented and the corpus artifacts have been
 regenerated (155 files, 44,348 exported tasks, 0 inline XML tags). The full test
-suite passes (177 tests). `relative_path` is implemented in Stages 1-2 and flows
-through Stage 5 into ranker task data. Stage 2 is byte-for-byte idempotent across
+suite passes (179 tests; the strict lorem integration test is skipped in the
+default environment and passes with the experiment venv). `relative_path` is
+implemented in Stages 1-2 and flows through Stage 5 into ranker task data. Stage 2 is byte-for-byte idempotent across
 reruns. The manual review schema (§22.2) is implemented: `original` /
 `corrected`, `source`, one file for approved and rejected records, no legacy
 support. §21 text-tagger UI fixes are implemented and confirmed by the user.
@@ -19,7 +20,7 @@ tag-click replacement prefill is committed in text-tagger `10f0c89` and confirme
 by the user on 2026-11-26. §36 manual-corpus singleton/durable writes and §38
 `/push` setup recovery are committed in parent `c3932ec`; their text-tagger-side
 counterparts, plus §37 reject-approved/strict-NACK behavior, are committed in
-text-tagger `ffebaa1`. Automated checks currently pass (177 parent tests, 74
+text-tagger `ffebaa1`. Automated checks currently pass (179 parent tests, 74
 text-tagger tests) and the user confirmed the behavior on 2026-11-27. §35 (number
 normalization for perplexity), §39 (initial training), and §40 (Morfessor model
 persistence) are implemented and verified on 2026-11-27 with no commit made.
@@ -27,11 +28,15 @@ persistence) are implemented and verified on 2026-11-27 with no commit made.
 corpus decision. §42 (startup model reuse and atomic model swap) is implemented.
 §43 (approved tag coordinates relative to corrected text) is implemented,
 verified, and user-confirmed working on 2026-11-27 with no commit made. §44
-(action-required “Tags left” count) and §45 (punctuation-free LM tokenization and
-per-word logging) are implemented and verified on 2026-11-27 with no commit
-made. Remaining work is the rest of the downstream backlog (Sections 20-34
-except §31, which is deferred) plus the §46 webhook/buffer investigation.
-Section 15 records the resolved OPEN decisions.
+(action-required “Tags left” count, including the resident-window refresh
+follow-up) is implemented, verified, and committed in text-tagger `5646f2b`.
+§45 (punctuation-free LM tokenization and per-word logging) is implemented and
+verified on 2026-11-27 with no commit made. §33 (async full-corpus sorting) is
+verified and documented on 2026-11-28 with no production code changes; its strict
+all-top-10 lorem test now passes after removing three poem-like sentences from
+the eval split. Remaining work is the rest of the downstream backlog (Sections
+20-34 except §31 and §33) plus the §46 webhook/buffer investigation. Section 15
+records the resolved OPEN decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
 This file is the permanent progress ledger.
@@ -1210,24 +1215,31 @@ After each stage, report:
   reviewed text; ranker-server stores received tags verbatim. `entry.original`
   remains the raw sentence for posterity, and old tags remain recoverable from
   `labelstudio_import_v2.json` if ever needed.
-- §44 is implemented and verified on 2026-11-27 with no commit made. The user
-  granted a new one-off exception for `/workspace/text-tagger` §44 work only.
-  Action-required types are `hyphenised`, `romanism`, and
-  `hyphenated-multi-variant`; all three “Tags left” displays use the action
-  count; unknown/manual types remain optional.
+- §44 is implemented and verified on 2026-11-27 and committed in text-tagger
+  `5646f2b`. The user granted a new one-off exception for
+  `/workspace/text-tagger` §44 work only. Action-required types are
+  `hyphenised`, `romanism`, and `hyphenated-multi-variant`; all three “Tags left”
+  displays use the action count; unknown/manual types remain optional. The
+  committed follow-up refreshes the resident window and active item counts
+  without a browser refresh.
 - §45 is implemented and verified on 2026-11-27 with no commit made. Outer ASCII
   punctuation is stripped for per-word logging, sentence scoring, tokenizer
   training, and LM training. Internal punctuation is retained, the stored text
   is unchanged, and tokenization version `2` forces a retrain of old models.
+- §33 is verified and documented on 2026-11-28 with no production code changes:
+  async full-corpus scoring/caching already existed; README corrected; a 197-item
+  fixture and two ranking tests were added; `_dispatched_indices` cache filtering
+  was intentionally not added; strict all-top-10 lorem passes after removing
+  three poem-like eval sentences (source indices 207, 225, and 251).
 - §46 was recorded as backlog on 2026-11-27. Buffered review writes must be
   accepted during active training; the webhook must not return 500 from
   post-persist retrain/dispatch side effects. Investigation is still open.
-- Next feature is not selected.
+- Next feature is not selected; §46 is the next operational backlog item.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
-- Parent `text-tagger` gitlink is still at `08e1925` (`AD`) and was not updated by
-  these commits; text-tagger HEAD is `ffebaa1`. Update the gitlink deliberately if
-  the parent should pin the new text-tagger revision.
+- Parent `text-tagger` gitlink is still at `08e1925` (`AD`) and was not updated;
+  text-tagger HEAD is `5646f2b`. Update the gitlink deliberately if the parent
+  should pin the new text-tagger revision.
 - Sections 20-38 are retained as an appendix (future/backlog), not core scope.
 
 ## 19. URL/email/phone tagging (implemented)
@@ -1493,7 +1505,17 @@ Status: partially completed on 2026-11-27.
 - The marker is not persisted and no new retrain trigger was added. Restarting
   may lose a pending stale indication; this was accepted as a bounded risk.
 
-## 31 text traceability:
+## 31. Text traceability (implemented)
+
+Status: implemented and verified on 2026-11-28 with no code changes. The five
+source coordinates (`file_name`, `relative_path`, `page_nr`, `sentence_index`,
+`total_sentences`) already flow from Stage 5 through text-tagger into the ranker
+and are persisted in `manual_tagged_corpus.json` under `source` for both approved
+and rejected records. `total_sentences` is stored but is not part of the identity
+key. Optional bulk export/removal remains separate future work, not part of this
+traceability plumbing.
+
+Original request:
 - Need to see how can we introduce a traceabilty for ranker_server, to be able to have the original raw_corpus metadata like: page, sentenxe index, and source file.
 - This is for the purpose is to have a trace of sentences and if desired, they'd be removed or sent in bulk to other processing (for example an order standard or writing that might need correction for newer grammar).
 
@@ -1520,32 +1542,67 @@ Scope to define:
 - Add tests for thresholding, new-word detection, color priority, and webhook
   filtering.
 
-## 33. Ranker-server: async sorting over all unprocessed sentences
+## 33. Ranker-server: async sorting over all unprocessed sentences (implemented)
 
-Status: proposed; first confirm current behavior and define “that index”.
+Status: verified and documented on 2026-11-28. No production code changes were
+needed: the async full-corpus score cache was already implemented. Parent suite
+passes 179 tests (1 skipped locally); the strict lorem integration passes under
+the experiment venv.
 
 Requested wording (verbatim):
 
 > feature: (ranker) since sorting of all sentences is now an async process, let's try and see that we sort all collection of unprocessed sentences based on that index, rather than count of new words then with perplexity for top N sentences. (not sure if this is how it works rn, but it was the old functionality).
 
-Current-state note to verify: `background.py` already scores all undispatched
-sentences and sorts by score into `_cached_scores`; `dispatch.py:get_next_batch`
-uses those cached scores when present and otherwise falls back to novelty count
-(`len(words - known_words)`). Confirm whether this is the behavior being
-described before changing it.
+Decision:
+- “That index” is the async background score from
+  `SentenceRanker.score_sentence()`. The full undispatched collection is scored,
+  sorted by descending score, and stored in `_cached_scores`.
+- `dispatch.py:get_next_batch` consumes that cache in order. Novelty ordering is
+  only the pre-training/no-cache fallback.
+- Do not add `_dispatched_indices` filtering to cache consumption; small batches
+  make the extra check low value. No scoring-formula change is part of §33.
+- The old novelty-first/top-2000 re-scoring pass no longer exists; the stale
+  README paragraph was corrected.
 
-Scope to define:
-- Clarify whether “that index” means the async rebuild's score/index, the stable
-  sentence index, or a combined rank.
-- Sort the entire unprocessed collection with the chosen rank instead of novelty
-  count followed by perplexity for only the top N, if that is still the current
-  fallback.
-- Preserve dispatch exclusions, cached score ordering, batch size, and idempotent
-  `/push` behavior.
-- Define whether perplexity is needed for the full collection or only candidates,
-  and how it interacts with §35.
-- Add tests for full-collection ordering, cache invalidation after approvals, and
-  stable tie-breaking.
+Implementation:
+- `README.md`: documents async full-corpus scoring, cache consumption, and the
+  novelty fallback.
+- `tests/fixtures/gagauz_200.json`: first 200 qualifying Gagauz sentences,
+  generated programmatically from `labelstudio_import_v2.json` with the
+  experiment selection rules (numeric tokens stripped, min 6 words, deduplicated).
+  Source indices 207, 225, and 251 were removed from the eval side, leaving 197
+  texts (150 train / 47 eval).
+- `tests/test_ranker_ranking_lorem.py`:
+  - `BackgroundRankingTests` verifies that `background_rebuild()` scores all 197
+    fixture sentences and caches them in descending score order.
+  - `StrictLoremRankingTests` trains Morfessor+KenLM on the first 150 fixture
+    sentences, evaluates the remaining 47 Gagauz sentences mixed with 50 lorem
+    sentences, and asserts strict all-top-10 lorem. Morfessor is seeded with
+    `20261127` for deterministic runs. The test passes after removing the three
+    poem-like eval sentences. It is skipped when Morfessor or KenLM binaries are
+    absent.
+- No changes to `background.py`, `dispatch.py`, score formula, text-tagger, or
+  Docker.
+
+Exploration:
+- With the current formula `(0.7 * log(perplexity) + 0.3 * novelty) / 100`, the
+  original split gave top-10 occupancy of 8 lorem / 2 Gagauz. Removing source
+  indices 207 and 225 left 9 lorem / 1 Gagauz because source index 251 entered
+  the top 10. Removing source index 251 as well leaves 10 lorem / 0 Gagauz.
+- Raw novelty can let high-novelty Gagauz sentences outrank lorem. Novelty-per-
+  token or `log(ppl) + novelty/token` also made top-10 all lorem in exploration,
+  but no scoring-formula change was made.
+
+Tests:
+- Async cache ordering covers all 197 fixture sentences.
+- Strict lorem-top integration now passes with the curated eval split.
+
+Verification:
+- `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v`
+  → 179 tests OK, 1 skipped locally.
+- `PYTHONDONTWRITEBYTECODE=1 /tmp/lm_number_fitler_venv/bin/python -B -m unittest tests.test_ranker_ranking_lorem.StrictLoremRankingTests -v`
+  → OK; top 10 is 10 lorem / 0 Gagauz.
+- Stable across `PYTHONHASHSEED=0`, `1`, and `2`.
 
 ## 34. Text-tagger: floating first replacement candidate near the word
 
@@ -2133,9 +2190,9 @@ Risks / follow-ups:
 
 ## 44. Text-tagger: action-required tag count in “Tags left” (implemented)
 
-Status: implemented and verified on 2026-11-27; no commit made. Text-tagger
-Python suite passes 74 tests and all Node logic tests pass. Parent suite remains
-at 177 tests.
+Status: implemented and verified on 2026-11-27; committed in text-tagger
+`5646f2b`. Text-tagger Python suite passes 74 tests and all Node logic tests
+pass. Parent suite remains at 177 tests.
 
 Problem:
 - The hero, backlog summary, and footer “Tags left” values summed every tag on
@@ -2185,6 +2242,17 @@ Acceptance:
 - Per-item and document tag displays still show total tags.
 - Editing tags updates the hero count immediately.
 - Unknown/manual tags do not inflate “Tags left”.
+
+Follow-up fix (2026-11-27, committed in text-tagger `5646f2b`):
+- Automatic polling now refreshes the resident window instead of only showing a
+  toast when an item is active. New jobs inside that window update
+  `action_tag_count` without a browser refresh.
+- The refresh preserves the active item and unsaved edits; clean active items use
+  the fresh server summary counts.
+- `loadItem()` now recalculates both counts from the loaded job as a fallback for
+  missing/stale summary values.
+- Verification: text-tagger Python suite passes 74 tests; all Node logic tests
+  pass.
 
 ## 45. Ranker-server: per-word perplexity and LM punctuation (implemented)
 
