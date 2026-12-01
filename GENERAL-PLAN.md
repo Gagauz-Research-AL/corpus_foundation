@@ -34,8 +34,11 @@ follow-up) is implemented, verified, and committed in text-tagger `5646f2b`.
 verified on 2026-11-27 with no commit made. §33 (async full-corpus sorting) is
 verified and documented on 2026-11-28 with no production code changes; its strict
 all-top-10 lorem test now passes after removing three poem-like sentences from
-the eval split. Remaining work is the rest of the downstream backlog (Sections
-20-34 except §31 and §33) plus the §46 webhook/buffer investigation. Section 15
+the eval split. §31 (source-coordinate traceability) is verified as already
+implemented on 2026-11-28 with no code changes; coordinates are persisted in the
+manual corpus. §46 (async webhook acceptance plus SQLite dispatch transaction
+registry) is implemented and verified on 2026-12-01. Remaining work is the rest
+of the downstream backlog (Sections 20-34 except §31 and §33). Section 15
 records the resolved OPEN decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
@@ -1231,10 +1234,16 @@ After each stage, report:
   fixture and two ranking tests were added; `_dispatched_indices` cache filtering
   was intentionally not added; strict all-top-10 lorem passes after removing
   three poem-like eval sentences (source indices 207, 225, and 251).
-- §46 was recorded as backlog on 2026-11-27. Buffered review writes must be
-  accepted during active training; the webhook must not return 500 from
-  post-persist retrain/dispatch side effects. Investigation is still open.
-- Next feature is not selected; §46 is the next operational backlog item.
+- §46 is implemented and verified on 2026-12-01. The webhook persists first,
+  returns 201, then schedules dispatch/training asynchronously. Dispatch state
+  lives in a per-project SQLite database with WAL and `synchronous=NORMAL`. One
+  transaction represents one dispatch batch; `in_progress` and `fail` are both
+  unprocessed, and `fail` is retried every 5 seconds using the same `tx_id`.
+  `sync_dispatched` is removed entirely. No DB container, migration seed, queue
+  table, or pointer is added. `Dockerfile.ranker` explicitly installs
+  `libsqlite3-0` and `sqlite3`; Python uses the stdlib `sqlite3` module.
+  Text-tagger timeouts increased by 5 seconds each.
+- Next feature is the next uncompleted downstream backlog item.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
 - Parent `text-tagger` gitlink is still at `08e1925` (`AD`) and was not updated;
@@ -2314,52 +2323,59 @@ Acceptance:
 - Existing models are not silently reused after the tokenization change.
 - A fresh retrain is required after deployment; the marker enforces it.
 
-## 46. Ranker-server: review webhook must accept during training (investigate)
+## 46. Ranker-server: async webhook + SQLite dispatch transactions (implemented)
 
-Status: backlog; recorded 2026-11-27. Not implemented.
+Status: implemented and verified on 2026-12-01; full suite passes.
 
-Symptom:
-- Approving or rejecting a sentence in text-tagger while ranker training is active
-  can return HTTP 500.
-- Ranker logs `Training already running; not starting another`.
-- Manual-corpus buffered mode is enabled.
+Goal:
+- Persist review first and return 201.
+- Run dispatch and training scheduling asynchronously.
+- Replace in-memory/Label Studio dispatch reconciliation with per-project SQLite.
+- Prevent duplicate dispatch claims.
+- Retry failed/in-progress transactions every 5 seconds.
 
-Expected:
-- Buffered mode accepts the review record immediately in memory.
-- Training must not reject or block an incoming review record.
-- The webhook returns 2xx after acceptance.
-- If training is already running, the new data marks the dataset revision dirty
-  and the current background run schedules another rebuild when it finishes.
-- Retrain/dispatch side effects must not turn an accepted record into HTTP 500.
+Design:
+- Per-project DB: `<RANKER_PROJECTS_DIR>/<project>/dispatch.sqlite3`.
+- WAL, `synchronous=NORMAL`, `busy_timeout`, periodic checkpoints.
+- `dispatch_transactions`: `tx_id`, `status`, `error`, `created_at`,
+  `updated_at`.
+- `dispatch_transaction_items`: four-field source identity primary key plus
+  `tx_id` foreign key; index on `tx_id`.
+- Statuses: `in_progress` (attempt active), `fail` (unprocessed, waiting retry),
+  `success` (processed).
+- Pending work is derived in memory from `import.json` minus all item rows.
+- No queue table, no pointer, no migration seed, no pruning.
+- `Dockerfile.ranker` installs `libsqlite3-0` and `sqlite3`; Python uses the
+  stdlib `sqlite3` module.
+- Remove `sync_dispatched` entirely.
+- `get_next_batch()` claims work and never trains.
+- Retraining is scheduled by the full-review-batch webhook event.
+- Webhook dispatch worker drops duplicate triggers while active.
+- Training remains parallel and single-flight via `_rebuilding`.
+- Text-tagger timeouts: approval 5 -> 10, rejection 2 -> 7.
 
-Current suspect:
-- `_maybe_retrain_after_manual_change()` runs synchronously inside `/webhook`:
-  `sync_dispatched()` and `dispatch_batch()` call Label Studio before
-  `start_background_rebuild()`.
-- text-tagger uses a 5-second `/webhook` proxy timeout; a slow Label Studio
-  sync/import can be mapped to HTTP 500 by the text-tagger proxy even though the
-  manual record was already accepted.
-- Post-persist scheduling exceptions are not isolated from the webhook response.
-
-Investigation:
-- Capture the ranker traceback for the 500 and confirm whether the request was
-  `/webhook` or `/push`.
-- Verify whether the manual record exists in memory and in
-  `manual_tagged_corpus.json` after the 500.
-- Check request/log timestamps for text-tagger timeout versus ranker completion.
-
-Proposed fix:
-- Persist/accept the record first and return 2xx immediately.
-- Move `sync_dispatched()` / `dispatch_batch()` out of the webhook path.
-- Run post-training dispatch in the background worker after training/scoring, or
-  in a non-blocking post-ingest worker.
-- Guard post-persist retrain scheduling so side-effect failures are logged but do
-  not fail the accepted webhook.
-- Keep buffered-mode semantics unchanged: in-memory acceptance first, durable
-  flush later.
+Implementation:
+- Added `dispatch_tx.py`, `dispatch_tx_sqlite.py`, and
+  `dispatch_tx_manager.py`.
+- `ProjectState` creates the manager, restores claimed identities, and starts the
+  retry loop.
+- `get_next_batch()` claims one transaction atomically and never trains.
+- `dispatch_batch()` marks success/failure and drops duplicate concurrent
+  triggers.
+- Webhooks persist, schedule async dispatch, and return 201 even when scheduling
+  raises.
+- Removed `sync_dispatched` and all Label Studio dispatch reconciliation.
+- Text-tagger approval/rejection webhook timeouts are 10/7 seconds.
 
 Tests:
-- Webhook returns 201 while `_rebuilding` is true.
-- Webhook returns 201 when post-persist scheduling raises.
-- Buffered upsert accepts the record during training and marks it pending.
-- Dataset revision change during training schedules another background run.
+- SQLite `:memory:` adapter tests and temporary-file restart tests.
+- Manager tests with a repository implementation.
+- Duplicate source identity rejected by item primary key.
+- Concurrent claims return disjoint batches.
+- Failed import retries the same `tx_id`.
+- Retry overlap prevented by `fail -> in_progress`.
+- Webhook returns 201 during training and when scheduling raises.
+- Duplicate trigger dropped while dispatch worker active.
+- `/push` and automatic dispatch cannot claim the same item.
+
+See `HANDOFF.md` for the implementation brief.

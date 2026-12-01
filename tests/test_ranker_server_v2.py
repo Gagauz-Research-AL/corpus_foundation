@@ -1,8 +1,10 @@
 import json
 import math
 import os
+import sqlite3
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -88,7 +90,15 @@ except Exception:
 
 
 from ranker_server_files import background, config as ranker_config
-from ranker_server_files import dispatch, handlers, manual_corpus, project
+from ranker_server_files import (
+    dispatch,
+    dispatch_tx,
+    dispatch_tx_manager,
+    dispatch_tx_sqlite,
+    handlers,
+    manual_corpus,
+    project,
+)
 from tagger_files.scorer import novelty_fallback_score
 from tagger_files.sentence_ranker import SentenceRanker
 from tagger_files.utils import TOKENIZATION_VERSION, TOKENIZATION_VERSION_FILE
@@ -795,7 +805,7 @@ class WebhookTagTests(unittest.TestCase):
 
         patches = [
             mock.patch.object(handlers, "project_registry", self.registry),
-            mock.patch.object(handlers, "sync_dispatched"),
+            mock.patch.object(handlers, "schedule_async_dispatch"),
             mock.patch.object(handlers, "dispatch_batch"),
             mock.patch.object(handlers, "start_background_rebuild"),
         ]
@@ -1044,8 +1054,7 @@ class ManualChangeRetrainTriggerTests(unittest.TestCase):
         project._all_import_reviewed = True
         project.tagged_data = [_manual_entry()]
 
-        with mock.patch.object(handlers, "sync_dispatched"), \
-             mock.patch.object(handlers, "dispatch_batch"), \
+        with mock.patch.object(handlers, "dispatch_batch"), \
              mock.patch.object(handlers, "start_background_rebuild") as start:
             handlers._maybe_retrain_after_manual_change(project)
 
@@ -1058,8 +1067,7 @@ class ManualChangeRetrainTriggerTests(unittest.TestCase):
         project._all_import_reviewed = True
         project.tagged_data = [_manual_entry()]
 
-        with mock.patch.object(handlers, "sync_dispatched"), \
-             mock.patch.object(handlers, "dispatch_batch"), \
+        with mock.patch.object(handlers, "dispatch_batch"), \
              mock.patch.object(handlers, "start_background_rebuild") as start:
             handlers._maybe_retrain_after_manual_change(project)
 
@@ -2122,7 +2130,7 @@ class PushAutoSetupTests(unittest.TestCase):
             projects=types.SimpleNamespace(import_tasks=import_tasks),
         )
 
-        with mock.patch.object(handlers, "project_registry", registry),              mock.patch.object(handlers, "sync_dispatched") as sync,              mock.patch.object(handlers, "dispatch_batch") as dispatch,              mock.patch.object(handlers, "get_next_batch", return_value=[
+        with mock.patch.object(handlers, "project_registry", registry),              mock.patch.object(handlers, "dispatch_batch") as dispatch,              mock.patch.object(handlers, "get_next_batch", return_value=[
                  {"idx": 0, "score": 1.0},
              ]) as next_batch,              mock.patch.object(handlers, "build_ls_tasks", return_value=[
                  {"data": {"raw_text": "Ana Sözü bir."}},
@@ -2133,7 +2141,6 @@ class PushAutoSetupTests(unittest.TestCase):
         self.assertEqual(response["result"], "ok")
         self.assertEqual(project.config["ls_project_id"], "1")
         self.assertTrue(project.config["created_at"])
-        sync.assert_called_once_with(project)
         dispatch.assert_not_called()
         next_batch.assert_called_once_with(project, 1)
         import_tasks.assert_called_once_with(
@@ -2150,7 +2157,7 @@ class PushAutoSetupTests(unittest.TestCase):
             projects=types.SimpleNamespace(import_tasks=import_tasks),
         )
 
-        with mock.patch.object(handlers, "project_registry", registry),              mock.patch.object(handlers, "sync_dispatched"),              mock.patch.object(handlers, "dispatch_batch") as dispatch,              mock.patch.object(handlers.label_studio, "instance", return_value=fake_ls),              mock.patch.object(handlers, "jsonify", side_effect=lambda value: value):
+        with mock.patch.object(handlers, "project_registry", registry),              mock.patch.object(handlers, "dispatch_batch") as dispatch,              mock.patch.object(handlers.label_studio, "instance", return_value=fake_ls),              mock.patch.object(handlers, "jsonify", side_effect=lambda value: value):
             with app.test_request_context(json={}):
                 response = handlers.handle_push("Demo")
 
@@ -2170,7 +2177,7 @@ class PushAutoSetupTests(unittest.TestCase):
             projects=types.SimpleNamespace(import_tasks=import_tasks),
         )
 
-        with mock.patch.object(handlers, "project_registry", registry),              mock.patch.object(handlers, "sync_dispatched") as sync,              mock.patch.object(handlers, "_configure_project") as configure,              mock.patch.object(handlers, "get_next_batch", return_value=[
+        with mock.patch.object(handlers, "project_registry", registry),              mock.patch.object(handlers, "_configure_project") as configure,              mock.patch.object(handlers, "get_next_batch", return_value=[
                  {"idx": 0, "score": 1.0},
              ]),              mock.patch.object(handlers, "build_ls_tasks", return_value=[
                  {"data": {"raw_text": "Ana Sözü bir."}},
@@ -2180,11 +2187,267 @@ class PushAutoSetupTests(unittest.TestCase):
 
         self.assertEqual(response["result"], "ok")
         configure.assert_not_called()
-        sync.assert_called_once_with(project)
         import_tasks.assert_called_once()
         self.assertEqual(import_tasks.call_args.kwargs["id"], 7)
 
 
+
+
+class DispatchTransactionRepositoryTests(unittest.TestCase):
+    def test_status_transitions_retry_claim_and_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dispatch.sqlite3"
+            repo = dispatch_tx_sqlite.SQLiteDispatchTransactionRepository(path)
+            identity = dispatch_tx.SourceIdentity("book.pdf", "nested/book.pdf", 2, 1)
+            transaction = repo.create_transaction([identity])
+
+            self.assertEqual(transaction.status, dispatch_tx.IN_PROGRESS)
+            self.assertEqual(repo.load_active(), [transaction])
+            self.assertFalse(repo.claim_fail(transaction.tx_id))
+
+            repo.mark_fail(transaction.tx_id, "boom")
+            failed = repo.get_transaction(transaction.tx_id)
+            self.assertEqual(failed.status, dispatch_tx.FAIL)
+            self.assertEqual(failed.error, "boom")
+
+            self.assertTrue(repo.claim_fail(transaction.tx_id))
+            self.assertFalse(repo.claim_fail(transaction.tx_id))
+            self.assertTrue(repo.mark_success(transaction.tx_id))
+            self.assertEqual(repo.load_successful()[0].status, dispatch_tx.SUCCESS)
+            self.assertEqual(repo.all_item_identities(), {identity})
+            repo.close()
+
+            reopened = dispatch_tx_sqlite.SQLiteDispatchTransactionRepository(path)
+            successful = reopened.load_successful()
+            self.assertEqual(len(successful), 1)
+            self.assertEqual(successful[0].items, (identity,))
+            reopened.close()
+
+    def test_duplicate_source_identity_is_rejected(self):
+        repo = dispatch_tx_sqlite.SQLiteDispatchTransactionRepository(":memory:")
+        identity = dispatch_tx.SourceIdentity("book.pdf", "nested/book.pdf", 2, 1)
+        repo.create_transaction([identity])
+        with self.assertRaises(sqlite3.IntegrityError):
+            repo.create_transaction([identity])
+        self.assertEqual(len(repo.load_by_status(dispatch_tx.IN_PROGRESS)), 1)
+        repo.close()
+
+
+class DispatchTransactionManagerTests(unittest.TestCase):
+    def test_manager_claims_and_marks_the_same_transaction(self):
+        repo = dispatch_tx_sqlite.SQLiteDispatchTransactionRepository(":memory:")
+        manager = dispatch_tx_manager.DispatchTxManager(repo)
+        identity = dispatch_tx.SourceIdentity("book.pdf", "book.pdf", 1, 1)
+
+        transaction = manager.claim([identity])
+        self.assertEqual(manager.load_active()[0].tx_id, transaction.tx_id)
+        manager.fail(transaction.tx_id, "failed")
+        self.assertEqual(manager.load_by_status(dispatch_tx.FAIL)[0].tx_id, transaction.tx_id)
+        self.assertTrue(manager.claim_retry(transaction.tx_id))
+        manager.success(transaction.tx_id)
+        self.assertEqual(manager.load_successful()[0].tx_id, transaction.tx_id)
+        repo.close()
+
+
+def _dispatch_sentence(index, file_name="book.pdf", relative_path="book.pdf",
+                       page_nr=1, sentence_index=None):
+    if sentence_index is None:
+        sentence_index = index + 1
+    return {
+        "index": index,
+        "text": f"Sentence {index}.",
+        "file_name": file_name,
+        "relative_path": relative_path,
+        "page_nr": page_nr,
+        "sentence_index": sentence_index,
+        "total": 10,
+        "data": {},
+        "tags": [],
+    }
+
+
+class DispatchTransactionIntegrationTests(unittest.TestCase):
+    def _project(self, sentences):
+        return types.SimpleNamespace(
+            name="Demo",
+            config={"ls_project_id": 1, "batch_size": 2},
+            _sentences=sentences,
+            _dispatched_indices=set(),
+            _cached_scores=[],
+            known_words=set(),
+            _dispatch_lock=threading.RLock(),
+            _dispatch_worker_lock=threading.Lock(),
+        )
+
+    def test_get_next_batch_claims_disjoint_transactions_and_never_trains(self):
+        project = self._project([
+            _dispatch_sentence(0),
+            _dispatch_sentence(1, sentence_index=2),
+            _dispatch_sentence(2, sentence_index=3),
+        ])
+        repo = dispatch_tx_sqlite.SQLiteDispatchTransactionRepository(":memory:")
+        project.dispatch_tx_manager = dispatch_tx_manager.DispatchTxManager(repo)
+
+        with mock.patch.object(background, "start_background_rebuild") as train:
+            first = dispatch.get_next_batch(project, 1)
+            second = dispatch.get_next_batch(project, 1)
+
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 1)
+        self.assertNotEqual(first[0]["tx_id"], second[0]["tx_id"])
+        self.assertNotEqual(first[0]["idx"], second[0]["idx"])
+        train.assert_not_called()
+        repo.close()
+
+    def test_failed_dispatch_retries_the_same_transaction(self):
+        project = self._project([_dispatch_sentence(0)])
+        repo = dispatch_tx_sqlite.SQLiteDispatchTransactionRepository(":memory:")
+        project.dispatch_tx_manager = dispatch_tx_manager.DispatchTxManager(repo)
+        calls = []
+
+        def import_tasks(*args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise RuntimeError("LS unavailable")
+
+        fake_ls = types.SimpleNamespace(
+            projects=types.SimpleNamespace(import_tasks=import_tasks),
+        )
+        with mock.patch.object(dispatch.label_studio, "instance", return_value=fake_ls):
+            self.assertFalse(dispatch.dispatch_batch(project))
+            failed = repo.load_by_status(dispatch_tx.FAIL)
+            self.assertEqual(len(failed), 1)
+            tx_id = failed[0].tx_id
+
+            self.assertEqual(dispatch.retry_active_transactions(project), 1)
+
+        successful = repo.load_successful()
+        self.assertEqual(len(successful), 1)
+        self.assertEqual(successful[0].tx_id, tx_id)
+        repo.close()
+
+    def test_dispatch_worker_drops_duplicate_trigger_while_active(self):
+        project = self._project([_dispatch_sentence(0)])
+        entered = threading.Event()
+        release = threading.Event()
+
+        def blocking_next_batch(project, batch_size):
+            entered.set()
+            release.wait(2)
+            return []
+
+        with mock.patch.object(
+            dispatch, "get_next_batch", side_effect=blocking_next_batch,
+        ):
+            thread = threading.Thread(
+                target=dispatch.dispatch_batch, args=(project,), daemon=True,
+            )
+            thread.start()
+            self.assertTrue(entered.wait(2))
+            self.assertFalse(dispatch.dispatch_batch(project))
+            release.set()
+            thread.join(2)
+
+        self.assertFalse(thread.is_alive())
+
+
+class AsyncWebhookTests(unittest.TestCase):
+    def setUp(self):
+        self.project = _FakeProject()
+        self.project._rebuilding = True
+        self.registry = _FakeRegistry(self.project)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.project.manual_corpus = manual_corpus.ManualCorpusStore(
+            self.project, Path(self.tmp.name) / "manual.json", self.project.tagged_data,
+        )
+        self.app = flask.Flask(__name__)
+
+    def _payload(self):
+        return {
+            "action": "ANNOTATION_CREATED",
+            "annotation": {
+                "result": [
+                    {
+                        "from_name": "curated",
+                        "value": {"text": ["İkinci cümle."]},
+                    }
+                ]
+            },
+            "task": {
+                "id": 7,
+                "data": {
+                    "raw_text": "İkinci cümle.",
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 2,
+                    "total_sentences": 4,
+                },
+            },
+        }
+
+    def test_webhook_returns_201_during_training_and_when_scheduling_raises(self):
+        with mock.patch.object(handlers, "project_registry", self.registry), \
+                mock.patch.object(
+                    handlers.label_studio, "resolve_user", return_value="annotator",
+                ), \
+                mock.patch.object(
+                    handlers, "schedule_async_dispatch",
+                    side_effect=RuntimeError("cannot schedule"),
+                ):
+            with self.app.test_request_context(json=self._payload()):
+                response = handlers.handle_webhook("Demo")
+
+        self.assertEqual(response[1], 201)
+        self.assertEqual(len(self.project.tagged_data), 1)
+        self.assertTrue(self.project._rebuilding)
+
+
+class DispatchStatePersistenceTests(unittest.TestCase):
+    def test_claimed_identity_survives_reload_and_stays_out_of_pending(self):
+        tasks = [
+            {"data": {
+                "raw_text": f"Sentence {index}.",
+                "file_name": "book.pdf",
+                "relative_path": "book.pdf",
+                "page_nr": 1,
+                "sentence_index": index + 1,
+                "total_sentences": 3,
+            }}
+            for index in range(3)
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks), encoding="utf-8",
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp), \
+                    mock.patch.object(project, "SentenceRanker", _FakeRanker), \
+                    mock.patch.object(background, "start_background_rebuild"), \
+                    mock.patch.object(dispatch, "start_retry_loop"):
+                registry = project.ProjectRegistry()
+                loaded = registry.load_or_create("Demo")
+                identity = dispatch_tx.SourceIdentity.from_sentence(
+                    loaded._sentences[0],
+                )
+                transaction = loaded.dispatch_tx_manager.claim([identity])
+                loaded.mark_dispatched([0])
+
+                self.assertEqual(loaded.pending_indices, {1, 2})
+                loaded.dispatch_tx_manager.close()
+
+                reloaded = project.ProjectRegistry().load_or_create("Demo")
+
+        self.assertEqual(reloaded._dispatched_indices, {0})
+        self.assertEqual(reloaded.pending_indices, {1, 2})
+        active = reloaded.dispatch_tx_manager.load_active()
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0].tx_id, transaction.tx_id)
+        reloaded.dispatch_tx_manager.close()
 
 
 if __name__ == "__main__":

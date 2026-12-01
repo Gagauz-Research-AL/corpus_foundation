@@ -12,6 +12,7 @@ from ranker_server_files.config import (
     MANUAL_CORPUS_FLUSH_SECONDS,
     RANKER_PROJECTS_DIR,
 )
+from ranker_server_files.dispatch_tx import SourceIdentity
 from ranker_server_files.manual_corpus import (
     ManualCorpusStore,
     atomic_write_json,
@@ -36,6 +37,7 @@ class ProjectState:
         self.import_path = os.path.join(self.base, "import.json")
         self.manual_path = os.path.join(self.base, "manual_tagged_corpus.json")
         self.models_dir = os.path.join(self.base, "models")
+        self.dispatch_db_path = os.path.join(self.base, "dispatch.sqlite3")
 
         self.config = {
             "ls_project_id": None,
@@ -58,6 +60,12 @@ class ProjectState:
         self._trained_revision = 0
         self._revision_lock = threading.Lock()
         self._import_identities_cache = None
+        self.dispatch_tx_manager = None
+        self._dispatch_lock = threading.RLock()
+        self._dispatch_worker_lock = threading.Lock()
+        self._retry_thread_started = False
+        self._retry_stop = threading.Event()
+        self._identity_to_indices = None
 
     @property
     def dataset_revision(self):
@@ -104,6 +112,67 @@ class ProjectState:
             return
         self.config["model_phase"] = phase
         atomic_write_json(self.config_path, self.config)
+
+    @property
+    def pending_indices(self):
+        if self.dispatch_tx_manager is not None:
+            self.refresh_dispatched_indices()
+        with self._dispatch_lock:
+            return {
+                sentence["index"]
+                for sentence in self._sentences
+                if sentence["index"] not in self._dispatched_indices
+            }
+
+    def get_pending_indices(self):
+        return self.pending_indices
+
+    def initialize_dispatch_state(self):
+        from ranker_server_files.dispatch_tx_manager import DispatchTxManager
+        from ranker_server_files.dispatch_tx_sqlite import (
+            SQLiteDispatchTransactionRepository,
+        )
+
+        if self.dispatch_tx_manager is None:
+            repository = SQLiteDispatchTransactionRepository(self.dispatch_db_path)
+            self.dispatch_tx_manager = DispatchTxManager(repository)
+        else:
+            self.dispatch_tx_manager.initialize()
+        self.refresh_dispatched_indices()
+        return self.dispatch_tx_manager
+
+    def _identities_to_indices(self):
+        cached_size = getattr(self, "_identity_cache_size", None)
+        if self._identity_to_indices is None or cached_size != len(self._sentences):
+            mapping = {}
+            for sentence in self._sentences:
+                identity = SourceIdentity.try_from_value(sentence)
+                if identity is None:
+                    continue
+                mapping.setdefault(identity, []).append(sentence["index"])
+            self._identity_to_indices = mapping
+            self._identity_cache_size = len(self._sentences)
+        return self._identity_to_indices
+
+    def refresh_dispatched_indices(self):
+        if self.dispatch_tx_manager is None:
+            return set(self._dispatched_indices)
+        claimed = self.dispatch_tx_manager.claimed_identities()
+        mapping = self._identities_to_indices()
+        indices = set()
+        for identity in claimed:
+            indices.update(mapping.get(identity, ()))
+        with self._dispatch_lock:
+            self._dispatched_indices = indices
+            return set(indices)
+
+    def mark_dispatched(self, indices):
+        with self._dispatch_lock:
+            self._dispatched_indices.update(indices)
+
+    def mark_pending(self, indices):
+        with self._dispatch_lock:
+            self._dispatched_indices.difference_update(indices)
 
     def import_identities(self):
         return import_identity_keys(self)
@@ -217,6 +286,10 @@ class ProjectRegistry:
             flush_seconds=MANUAL_CORPUS_FLUSH_SECONDS,
         )
         register_atexit_flush(project.manual_corpus)
+
+        project.initialize_dispatch_state()
+        from ranker_server_files.dispatch import start_retry_loop
+        start_retry_loop(project)
 
         self._projects[name] = project
         if project.begin_initial_training():

@@ -239,7 +239,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
         )
         registry = _FakeRegistry(project)
         with mock.patch.object(handlers, "project_registry", registry), \
-                mock.patch.object(handlers, "sync_dispatched"), \
+                mock.patch.object(handlers, "schedule_async_dispatch"), \
                 mock.patch.object(handlers, "dispatch_batch"), \
                 mock.patch.object(handlers, "start_background_rebuild"), \
                 mock.patch.object(

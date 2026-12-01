@@ -549,6 +549,8 @@ Flask server implementing the Label Studio Machine Learning backend. Provides re
 
 **Async full-corpus ranking:** After each background training rebuild, every undispatched sentence is scored once with `score_sentence()`, sorted by descending score, and cached. Batch dispatch and `/push` consume that cache in order. Novelty ordering is only a startup/pre-training fallback when no cached ranking exists; there is no separate novelty-first/top-2000 re-scoring pass. With a trained LM the score is `(0.7 * log(max(perplexity, 1.0)) + 0.3 * novelty_count) / 100.0`; without one it is `novelty_count / (1.0 + novelty_count)`. Per-sentence scoring breakdowns are logged. Each `/predict` also logs `predict diagnostics` with `score`, score `mode`, `model_phase`, `known_words`, `unique_words`, `novelty`, `novelty_ratio`, and sentence-level `sentence_perplexity`; the per-word perplexity log is diagnostic only and is not the value used by the score. If a sentence causes a scoring error (e.g., KenLM numerical overflow), it's logged to `problems.txt` and skipped — the server continues.
 
+**Durable dispatch state:** Each project keeps its dispatch registry in `<project>/dispatch.sqlite3` (SQLite, WAL mode). One transaction represents one dispatched batch; item identities are `(file_name, relative_path, page_nr, sentence_index)`. `in_progress` and `fail` are unprocessed, `success` is processed, and pending work is derived from `import.json` minus every claimed identity. Failed transactions retry every 5 seconds with the same transaction ID, including interrupted `in_progress` work after restart. The ranker no longer reconciles dispatch state by listing Label Studio tasks.
+
 Training is phase-aware. During bootstrap, Morfessor learns from non-empty `import.json` sentences with approved corrections overriding matching identities, while KenLM learns only from approved sentences. Once every import identity has a manual record (approved or rejected), the server runs the final approved-only retrain: Morfessor and SentencePiece tokenizers plus both KenLM models are built from approved data. The project then stays in `approved_only` mode in `config.json`, and later corrections retrain both tokenizers approved-only. SentencePiece remains debug-only and is never used for scoring. If approved data becomes empty after a trained pair exists, the last pair is kept.
 
 LM tokenization strips outer ASCII punctuation from each whitespace token before number normalization, tokenizer training, and LM training. Internal marks such as `19-da`, `2024-cı`, apostrophes, and URL/email punctuation are retained. The original sentence text is never modified. Scoring and training use the same normalization, so changing it requires a fresh retrain.
@@ -567,9 +569,9 @@ python3 ranker_server.py
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
 | `/health` | GET | Label Studio connectivity check |
-| `/setup` | POST | Load project, sync with Label Studio (mark already-dispatched tasks) |
-| `/webhook` | POST | Receive LS annotations, persist, trigger retraining, dispatch next batch |
-| `/push` | POST | Dispatch one sentence; initializes project setup from `{"project": ...}` when no LS project ID is configured |
+| `/setup` | POST | Load project and start initial dispatch; dispatch state comes from per-project SQLite |
+| `/webhook` | POST | Persist LS annotations, return 201, then schedule dispatch/training asynchronously |
+| `/push` | POST | Claim and dispatch one sentence; initializes project setup from `{"project": ...}` when no LS project ID is configured |
 | `/predict` | POST | Return prediction scores for a batch of tasks (LS ML backend) |
 | `/debug/<int:project_id>` | GET | Debug endpoint to test LS SDK connectivity and task CRUD |
 
@@ -872,7 +874,7 @@ Python 3.11-slim container with Flask, kenlm, sentencepiece, and morfessor for t
 
 Conventions used throughout this project:
 
-- **Main workflow functions** (API handlers, dispatch, sync): no `_` prefix — `handle_setup()`, `sync_dispatched()`, `dispatch_batch()`
+- **Main workflow functions** (API handlers, dispatch, retry): no `_` prefix — `handle_setup()`, `dispatch_batch()`, `retry_active_transactions()`
 - **Internal/helper functions** (file I/O, formatting, scoring): `_` prefix — `_load_config()`, `_compute_score()`, `_tags_to_html()`
 - **Variables**: self-descriptive names. Avoid cryptic abbreviations — use `label_studio_client` over `ls_client`, `project_name` over `pn`
 - **Globals and env vars**: `ALL_CAPS` — `RANKER_PROJECTS_DIR`, `LABEL_STUDIO_API_KEY`

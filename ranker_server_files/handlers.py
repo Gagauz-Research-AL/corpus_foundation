@@ -1,11 +1,18 @@
 import logging
+import threading
 from datetime import datetime
 
 from flask import jsonify, request
 
 from ranker_server_files.background import start_background_rebuild, train_project_models
 from ranker_server_files.config import DEBUG_WORD_PERPLEXITY, DEFAULT_BATCH_SIZE
-from ranker_server_files.dispatch import build_ls_tasks, dispatch_batch, get_next_batch, sync_dispatched
+from ranker_server_files.dispatch import (
+    build_ls_tasks,
+    dispatch_batch,
+    get_next_batch,
+    mark_batch_fail,
+    mark_batch_success,
+)
 from ranker_server_files.ls_client import label_studio
 from ranker_server_files.manual_corpus import InvalidManualCorpusRecord
 from ranker_server_files.project import project_registry
@@ -54,9 +61,35 @@ def _maybe_retrain_after_manual_change(project):
         if all_reviewed is not None:
             should_retrain = bool(all_reviewed())
     if should_retrain:
-        sync_dispatched(project)
         dispatch_batch(project)
         start_background_rebuild(project)
+
+
+def _run_async_dispatch(project):
+    try:
+        _maybe_retrain_after_manual_change(project)
+    except Exception:
+        logger.exception("[%s] Async dispatch worker failed", project.name)
+
+
+def schedule_async_dispatch(project):
+    try:
+        thread = threading.Thread(
+            target=_run_async_dispatch,
+            args=(project,),
+            daemon=True,
+            name=f"webhook-dispatch-{project.name}",
+        )
+        thread.start()
+    except Exception:
+        logger.exception("[%s] Could not start async dispatch worker", project.name)
+
+
+def _schedule_async_dispatch_safely(project):
+    try:
+        schedule_async_dispatch(project)
+    except Exception:
+        logger.exception("[%s] Could not schedule async dispatch", project.name)
 
 
 def _configure_project(project_name, project, data, dispatch):
@@ -71,7 +104,6 @@ def _configure_project(project_name, project, data, dispatch):
     else:
         logger.info(f"[{project_name}] WARNING: could not extract LS project ID from request body")
 
-    sync_dispatched(project)
     if dispatch and len(project._dispatched_indices) == 0:
         dispatch_batch(project)
     return ls_id
@@ -152,7 +184,7 @@ def handle_webhook(project_name):
                 return error
             if tid is not None:
                 project.annotated_ids.add(tid)
-            _maybe_retrain_after_manual_change(project)
+            _schedule_async_dispatch_safely(project)
 
         elif curated_text:
             tags = task.get("data", {}).get("tags") or annotation.get("tags") or []
@@ -169,7 +201,7 @@ def handle_webhook(project_name):
                 return error
             if tid is not None:
                 project.annotated_ids.add(tid)
-            _maybe_retrain_after_manual_change(project)
+            _schedule_async_dispatch_safely(project)
 
         else:
             logger.error(
@@ -202,33 +234,32 @@ def handle_push(project_name):
     logger.info(f"[{project_name}] /push called")
 
     ls_id = project.config.get("ls_project_id")
-    configured_here = False
     if not ls_id:
         try:
             data = request.get_json(force=True) or {}
         except Exception:
             data = {}
         ls_id = _configure_project(project_name, project, data, dispatch=False)
-        configured_here = bool(ls_id)
 
     if not ls_id:
         return jsonify({"result": "error", "message": "No LS project ID configured"}), 400
 
-    if not configured_here:
-        sync_dispatched(project)
     batch = get_next_batch(project, 1)
     if not batch:
         return jsonify({"result": "ok", "message": "No undispatched sentences remaining"})
 
     entry = batch[0]
+    tx_id = entry.get("tx_id")
     task_data = build_ls_tasks(project, [entry])[0]
     raw_text = task_data["data"]["raw_text"]
 
     try:
         label_studio.instance().projects.import_tasks(id=int(ls_id), request=[task_data])
+        mark_batch_success(project, tx_id)
         project._dispatched_indices.add(entry["idx"])
         logger.info(f"[{project_name}] /push dispatched sentence {entry['idx']}")
     except Exception as error:
+        mark_batch_fail(project, tx_id, error)
         logger.info(f"[{project_name}] /push failed: {error}")
         return jsonify({"result": "error", "message": str(error)}), 500
 
