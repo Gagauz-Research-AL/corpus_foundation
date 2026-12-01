@@ -196,9 +196,9 @@ class MainTests(unittest.TestCase):
             self.assertEqual(entry['directory'], str(pdf_dir))
             self.assertIsInstance(entry['unprocessed_pages'], list)
 
-        self.assertEqual(by_name['a.pdf']['relative_path'], 'a.pdf')
-        self.assertEqual(by_name['b.pdf']['relative_path'], 'b.pdf')
-        self.assertEqual(by_name['c.pdf']['relative_path'], 'nested/c.pdf')
+        self.assertEqual(by_name['a.pdf']['relative_path'], '')
+        self.assertEqual(by_name['b.pdf']['relative_path'], '')
+        self.assertEqual(by_name['c.pdf']['relative_path'], 'nested')
         self.assertEqual(by_name['a.pdf']['unprocessed_pages'], [])
         self.assertEqual(by_name['b.pdf']['unprocessed_pages'], [0])
         self.assertEqual(by_name['c.pdf']['unprocessed_pages'], [0])
@@ -243,7 +243,7 @@ class MainTests(unittest.TestCase):
                     )
 
                     self.assertEqual(
-                        written['files'][0]['relative_path'], 'nested/c.pdf',
+                        written['files'][0]['relative_path'], 'nested',
                     )
                     self.assertEqual(
                         written['files'][0]['unprocessed_pages'], expected,

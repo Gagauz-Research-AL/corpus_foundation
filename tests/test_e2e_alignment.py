@@ -103,7 +103,7 @@ URL_RIGHT = URL_LEFT + len(URL)
 HYPHEN_LEFT = 0
 HYPHEN_RIGHT = 7
 FILE_NAME = "synthetic.pdf"
-RELATIVE_PATH = "nested/synthetic.pdf"
+RELATIVE_PATH = "nested"
 PAGE_NR = 2
 SENTENCE_INDEX = 3
 TOTAL_SENTENCES = 7
@@ -203,16 +203,12 @@ class _FakeProject:
 class _FakeRegistry:
     def __init__(self, project):
         self.project = project
-        self.saved = []
 
     def load_or_create(self, name):
         return self.project
 
     def _save_config(self, project):
         pass
-
-    def _save_manual_tagged(self, project):
-        self.saved.append(list(project.tagged_data))
 
 
 def fake_project_from_job(job):
@@ -234,9 +230,11 @@ def fake_project_from_job(job):
 class EndToEndAlignmentTests(unittest.TestCase):
     def _handle_webhook(self, payload, manual_path):
         project = _FakeProject()
+        db_path = Path(str(manual_path) + ".sqlite3")
         project.manual_corpus = manual_corpus.ManualCorpusStore(
-            project, manual_path, project.tagged_data,
+            project, db_path, manual_path, project.tagged_data,
         )
+        self.addCleanup(project.manual_corpus.close)
         registry = _FakeRegistry(project)
         with mock.patch.object(handlers, "project_registry", registry), \
                 mock.patch.object(handlers, "schedule_async_dispatch"), \
@@ -326,6 +324,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
                 {tag["type"] for tag in entry["tags"]},
                 {"proper-name", "url"},
             )
+            project.manual_corpus.export_json()
             self.assertEqual(
                 json.loads(manual_path.read_text(encoding="utf-8")),
                 project.tagged_data,

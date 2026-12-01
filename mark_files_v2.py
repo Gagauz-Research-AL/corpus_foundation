@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import posixpath
 
 import fitz
 
@@ -26,9 +27,9 @@ def find_all_pdfs(directory: str):
     Simple, side-effect free function that finds all PDFs.
 
     Returns (file_path, relative_path) pairs sorted by relative_path.
-    relative_path is POSIX-style and relative to directory, so nested
-    layouts round-trip through the registry. For flat layouts it equals
-    the basename. Does NOT know about skip registry or registry file.
+    relative_path is the full POSIX-style path relative to directory. The
+    registry stores only its dirname; skip.json is keyed by this full path.
+    Does NOT know about skip registry or registry file.
     """
     pdf_files = []
     for root, dirs, files in os.walk(directory):
@@ -126,13 +127,13 @@ def main():
         file_name = os.path.basename(file_path)
         entry = {
             'file_name': file_name,
-            'relative_path': relative_path,
+            'relative_path': posixpath.dirname(relative_path),
             'directory': directory,
             'unprocessed_pages': []
         }
         registry['files'].append(entry)
 
-        # Get pages to skip for this file (keyed by relative path)
+        # Get pages to skip for this file (keyed by the full relative path)
         file_skip_pages = skip_registry.get(relative_path, set())
 
         # Find unprocessed pages for this file

@@ -360,7 +360,7 @@ class ExtractTests(ExtractTextTestCase):
             registry_path.write_text(json.dumps({
                 'files': [{
                     'file_name': 'sample.pdf',
-                    'relative_path': 'sample.pdf',
+                    'relative_path': '',
                     'directory': str(pdf_dir),
                     'unprocessed_pages': [1],
                 }],
@@ -400,7 +400,7 @@ class ExtractTests(ExtractTextTestCase):
             set(file_entry.keys()), {'file_name', 'relative_path', 'pages'}
         )
         self.assertEqual(file_entry['file_name'], 'sample.pdf')
-        self.assertEqual(file_entry['relative_path'], 'sample.pdf')
+        self.assertEqual(file_entry['relative_path'], '')
         self.assertEqual(
             [page['page_nr'] for page in file_entry['pages']], [0, 2]
         )
@@ -445,7 +445,7 @@ class ExtractTests(ExtractTextTestCase):
             registry_path.write_text(json.dumps({
                 'files': [{
                     'file_name': 'sample.pdf',
-                    'relative_path': 'sample.pdf',
+                    'relative_path': '',
                     'directory': str(pdf_dir),
                     'unprocessed_pages': [],
                 }],
@@ -497,7 +497,7 @@ class ExtractTests(ExtractTextTestCase):
             registry_path.write_text(json.dumps({
                 'files': [{
                     'file_name': 'missing.pdf',
-                    'relative_path': 'missing.pdf',
+                    'relative_path': '',
                     'directory': str(root),
                     'unprocessed_pages': [],
                 }],
@@ -525,7 +525,7 @@ class ExtractTests(ExtractTextTestCase):
             registry_path.write_text(json.dumps({
                 'files': [{
                     'file_name': 'sample.pdf',
-                    'relative_path': 'nested/sample.pdf',
+                    'relative_path': 'nested',
                     'directory': str(pdf_dir),
                     'unprocessed_pages': [],
                 }],
@@ -563,12 +563,12 @@ class ExtractTests(ExtractTextTestCase):
             'files': [
                 {
                     'file_name': 'a.pdf',
-                    'relative_path': 'a.pdf',
+                    'relative_path': '',
                     'unprocessed_pages': [1, 2],
                 },
                 {
                     'file_name': 'b.pdf',
-                    'relative_path': 'sub/b.pdf',
+                    'relative_path': 'sub',
                     'unprocessed_pages': [],
                 },
             ],

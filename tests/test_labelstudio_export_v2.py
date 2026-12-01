@@ -140,7 +140,7 @@ class BuildTasksTests(unittest.TestCase):
         return {
             'files': [{
                 'file_name': 'book.pdf',
-                'relative_path': 'nested/book.pdf',
+                'relative_path': 'nested',
                 'pages': [{
                     'page_nr': 0,
                     'text': (
@@ -195,7 +195,7 @@ class BuildTasksTests(unittest.TestCase):
             data = task['data']
             self.assertEqual(set(data.keys()), expected_data_keys)
             self.assertEqual(data['file_name'], 'book.pdf')
-            self.assertEqual(data['relative_path'], 'nested/book.pdf')
+            self.assertEqual(data['relative_path'], 'nested')
             self.assertEqual(data['page_nr'], 0)
             self.assertEqual(data['total_sentences'], 2)
             self.assertEqual(data['file_line'], 'book.pdf | page 1')

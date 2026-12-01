@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import posixpath
 import re
 
 try:
@@ -216,15 +217,22 @@ def load_registry(registry_path):
         return json.load(f)
 
 
+def full_relative_path(file_entry):
+    """Return the full relative file path for a registry entry."""
+    if 'relative_path' not in file_entry:
+        raise KeyError(
+            f"Registry entry is missing 'relative_path': {file_entry!r}"
+        )
+    return posixpath.join(
+        file_entry['relative_path'], file_entry['file_name'],
+    )
+
+
 def build_skip_map(registry_data):
-    """Build {relative_path: set(unprocessed_pages)} from registry data."""
+    """Build {full_relative_path: set(unprocessed_pages)} from registry data."""
     registry_map = {}
     for file_entry in registry_data['files']:
-        if 'relative_path' not in file_entry:
-            raise KeyError(
-                f"Registry entry is missing 'relative_path': {file_entry!r}"
-            )
-        relative_path = file_entry['relative_path']
+        relative_path = full_relative_path(file_entry)
         unprocessed_pages = set(file_entry.get('unprocessed_pages', []))
         if unprocessed_pages:
             registry_map[relative_path] = unprocessed_pages
@@ -263,20 +271,21 @@ def extract(registry_path='registry.json', corpus_location='raw_corpus_v2.json',
     for file_entry in registry_data['files']:
         file_name = file_entry['file_name']
         relative_path = file_entry['relative_path']
+        full_relative_path_value = full_relative_path(file_entry)
         directory = file_entry.get('directory', './raw_pdfs')
         file_path = os.path.join(
-            directory, relative_path.replace('/', os.sep)
+            directory, relative_path.replace('/', os.sep), file_name
         )
 
         if not os.path.exists(file_path):
             raise FileNotFoundError(
-                f"Registry lists file '{relative_path}' but it does not exist at '{file_path}'"
+                f"Registry lists file '{full_relative_path_value}' but it does not exist at '{file_path}'"
             )
 
         if not quiet:
             print(f"\n=== Processing file: {file_name} ===")
 
-        skip_pages = registry_map.get(relative_path)
+        skip_pages = registry_map.get(full_relative_path_value)
 
         try:
             doc = pyMupdfClient.Document(str(file_path))

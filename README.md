@@ -98,16 +98,18 @@ Stats are nested per stage and each stage preserves earlier stats:
 
 **Stage 1 — `mark_files_v2.py` (registry).**
 Scans `raw_pdfs/` recursively, marks pages with `len(text) <= threshold`, and
-writes `registry.json` (`file_name`, `directory`, `unprocessed_pages`). CLI:
-`--directory/-d` (default `./raw_pdfs`), `--registry/-r` (default
-`./registry.json`), `--threshold/-t` (default `300`), `--skip/-s` (default
-`./skip.json`). `skip.json` maps PDF basename to 0-based page indices to exclude
-from the low-text check. The registry stores basename + directory; `raw_pdfs/` is
-flat today.
+writes `registry.json` (`file_name`, `relative_path`, `directory`,
+`unprocessed_pages`). CLI: `--directory/-d` (default `./raw_pdfs`),
+`--registry/-r` (default `./registry.json`), `--threshold/-t` (default `300`),
+`--skip/-s` (default `./skip.json`). `skip.json` maps the full relative file path
+to 0-based page indices to exclude from the low-text check. `relative_path` is
+the POSIX directory prefix only: `""` for a flat file, `"2014/books"` for a
+nested file; it never contains the file name.
 
 **Stage 2 — `extract_text_v2.py` (clean text).**
-Reads `registry.json` as the file list, extracts text with PyMuPDF, and writes
-plain text plus optional `url`/`email`/`phone` tags (no page status; rejected
+Reads `registry.json` as the file list, rebuilds each PDF path from `directory` +
+`relative_path` + `file_name`, extracts text with PyMuPDF, and writes plain text
+plus optional `url`/`email`/`phone` tags (no page status; rejected
 pages are disregarded). Cleanup: joins soft hyphens, applies comment-aware
 multiline blacklist patterns (boilerplate only; date-header lines are preserved)
 with a horizontal-space collapse,
@@ -164,7 +166,7 @@ that cannot be located are counted in console stats. No `predictions`, no
 | `dehyphenise_files/known_hyphenated_word_patterns.txt` | Regex patterns for known hyphenated terms; comment-aware |
 | `dehyphenise_files/known_word_bank.txt` | Gold word bank added to the Stage 3 vocabulary |
 | `registry.json` | Stage 1 output / Stage 2 input |
-| `skip.json` | Optional Stage 1 page-skip map (`{file_name: [page, ...]}`) |
+| `skip.json` | Optional Stage 1 page-skip map (`{full_relative_path: [page, ...]}`) |
 
 ### Output filenames
 
@@ -230,7 +232,7 @@ This is a **4-stage pipeline**:
 | `dehyphenise_files/known_hyphenated_word_patterns.txt` | Regex patterns for known hyphenated words (e.g., "Premyer-ministru") |
 | `dehyphenise_files/known_word_bank.txt` | Word bank used as gold truth for hyphenation resolution (Stage 3) |
 | `registry.json` | Input: lists all processed files + pages that couldn't be ingested |
-| `skip.json` | Input (Stage 1): pages to exclude from quality checks (e.g., covers, ads) |
+| `skip.json` | Input (Stage 1): full-relative-path page skip map (e.g., covers, ads) |
 | `rejected_pages.json` | Input (Stage 2): pages to mark with status "Rejected" (human-in-the-loop rejection) |
 | `raw_corpus.json` | Stage 2: extracted + cleaned text corpus (no XML tags; pages have optional `status` field) |
 | `dehyphenised_corpus.json` | Stage 3: corpus with `<hyphenated>` XML tags, `dehyphenised_auto` resolved word list |
@@ -244,7 +246,8 @@ This is a **4-stage pipeline**:
 | `labelstudio_export.py` | Stage 5: exports corpus to Label Studio import JSON format |
 | `ranker_server.py` | Stage 5: Flask ML backend server for Label Studio (port 9090) |
 | `label_studio_golden_corpus_config.txt` | Stage 5: Label Studio labeling interface config (paste into project settings) |
-| `manual_tagged_corpus.json` | Stage 5: persisted manual reviews (approved + rejected) for the ranker server; legacy CLI tagger is not compatible |
+| `manual_corpus.sqlite3` | Stage 5: canonical SQLite store for manual reviews (approved + rejected) |
+| `manual_tagged_corpus.json` | Stage 5: output-only JSON export of the SQLite manual corpus; legacy CLI tagger is not compatible |
 | `problems.txt` | Stage 5: sentences that caused scoring errors (auto-generated at runtime) |
 | `Dockerfile.ranker` | Stage 5: Docker build for the ML backend server |
 
@@ -402,11 +405,13 @@ Multi-stage cleaning pipeline:
   "files": [
     {
       "file_name": "example.pdf",
+      "relative_path": "2014",
       "directory": "./raw_pdfs",
       "unprocessed_pages": [0, 1, 2]
     },
     {
       "file_name": "fully_processed.pdf",
+      "relative_path": "",
       "directory": "./raw_pdfs",
       "unprocessed_pages": []
     }
@@ -415,8 +420,9 @@ Multi-stage cleaning pipeline:
 ```
 - `files`: Array of **all** PDF processing entries
 - `file_name`: PDF basename
+- `relative_path`: POSIX directory prefix only (`""` for a flat file, `"2014"` for `raw_pdfs/2014/example.pdf`)
 - `directory`: Source directory path (relative to script location)
-- **Full path construction:** Join `directory` + `file_name` to get complete relative filepath (e.g., `"./raw_pdfs"` + `"example.pdf"` = `"./raw_pdfs/example.pdf"`)
+- **Full path construction:** Join `directory` + `relative_path` + `file_name` (e.g., `"./raw_pdfs"` + `"2014"` + `"example.pdf"` = `"./raw_pdfs/2014/example.pdf"`)
 - `unprocessed_pages`: 0-based page indices that **couldn't be ingested** (low text quality)
 - **Purpose:** Notation for manual review or future OCR re-ingestion
 - **All files listed:** Every processed PDF appears here — empty `unprocessed_pages` = all pages successfully ingested
@@ -571,7 +577,8 @@ python3 ranker_server.py
 | `/health` | GET | Label Studio connectivity check |
 | `/setup` | POST | Load project and start initial dispatch; dispatch state comes from per-project SQLite |
 | `/webhook` | POST | Persist LS annotations, return 201, then schedule dispatch/training asynchronously |
-| `/push` | POST | Claim and dispatch one sentence; initializes project setup from `{"project": ...}` when no LS project ID is configured |
+| `/push` | POST | Claim and dispatch the configured `batch_size`; initializes project setup from `{"project": ...}` when no LS project ID is configured |
+| `/<int:project_id>/export` | POST | Write and return the project manual corpus export |
 | `/predict` | POST | Return prediction scores for a batch of tasks (LS ML backend) |
 | `/debug/<int:project_id>` | GET | Debug endpoint to test LS SDK connectivity and task CRUD |
 
@@ -617,15 +624,17 @@ docker run -d \
 Container contents:
 - Python 3.11-slim base with kenlm, sentencepiece, morfessor, Flask
 - `ranker_server.py`, `ranker_server_files/`, `tagger_files/` (sentence_ranker.py + models), `lm_validator/`
-- Mount `/workspace/data` as a volume to persist `manual_tagged_corpus.json`
+- Mount `/workspace/data` as a volume to persist `manual_corpus.sqlite3` and the JSON export
 - Communicates with Label Studio via `LABEL_STUDIO_URL`
 
 ### Shared State
 
-The ranker server reads and writes a single `manual_tagged_corpus.json` containing
-both approved and rejected reviews. Records use plain text plus explicit `tags`
-and a `source` block for traceability; there is no legacy `before`/`tagged`
-schema support:
+The ranker server stores both approved and rejected reviews in the per-project
+`manual_corpus.sqlite3` database. `manual_tagged_corpus.json` is an output-only
+export produced by `POST /<project_id>/export`; the server never reads it at
+startup and does not migrate old JSON into SQLite. Records use plain text plus
+explicit `tags` and a `source` block for traceability; there is no legacy
+`before`/`tagged` schema support. The export shape is:
 
 ```json
 [
@@ -636,7 +645,7 @@ schema support:
     "author": "user",
     "source": {
       "file_name": "book.pdf",
-      "relative_path": "2014/book.pdf",
+      "relative_path": "2014",
       "page_nr": 2,
       "sentence_index": 3,
       "total_sentences": 12
@@ -658,7 +667,7 @@ schema support:
     "author": "user",
     "source": {
       "file_name": "book.pdf",
-      "relative_path": "2014/book.pdf",
+      "relative_path": "2014",
       "page_nr": 2,
       "sentence_index": 4,
       "total_sentences": 12
@@ -668,16 +677,20 @@ schema support:
 ```
 
 Records are identified by `(source.file_name, source.relative_path,
-source.page_nr, source.sentence_index)`. A repeated approval or rejection replaces
-every matching record instead of appending a duplicate; the latest submission wins
-regardless of approved/rejected state. Existing files are loaded as-is and are not
-migrated at startup. Incoming records with missing or empty coordinates are
-rejected with HTTP 400 before memory, disk, or training caches are changed.
+source.page_nr, source.sentence_index)`. The SQLite primary key prevents duplicate
+identities; a repeated approval or rejection replaces the row, preserving
+`created_at` and refreshing `updated_at`, and moves it to the end of export order.
+The latest submission wins regardless of approved/rejected state. Incoming records
+with a missing/empty `file_name` or invalid numeric coordinates are rejected with
+HTTP 400 before memory, disk, or training caches are changed. An empty
+`relative_path` is valid for flat files.
 
-Immediate mode is the default: the webhook acknowledges success only after an
-atomic write (`fsync` + `os.replace` + directory `fsync`) is durable. Buffered
-development mode commits to memory first, acknowledges immediately, and flushes
-only when changes are pending on the configured tick; shutdown also flushes.
+Immediate mode is the default: the webhook acknowledges success only after the
+SQLite upsert commits. Buffered development mode commits to memory first,
+acknowledges immediately, and writes only dirty identities on the configured
+tick; shutdown also flushes. A failed buffered write keeps those identities
+pending for retry. Export flushes pending writes first, reads rows in insertion
+order, and atomically writes `manual_tagged_corpus.json`.
 An approved record whose identity has no matching `import.json` sentence is a
 hard anomaly: the server logs it, rejects the upsert with HTTP 400, and fails
 project load or training until the data is corrected. Rejected records may refer
@@ -690,8 +703,10 @@ reject→approve transitions stay consistent. Bootstrap training uses
 `ProjectState.approved_texts()` for KenLM; final/approved-only training uses
 approved text for both tokenizers and both LMs.
 
-The legacy CLI `tagger.py` still writes the old `before`/`tagged` shape. Those
-records are ignored by the ranker server; the CLI is no longer interoperable.
+The SQLite row stores internal `created_at` and `updated_at` timestamps for
+debugging; neither is included in the JSON export. The legacy CLI `tagger.py`
+still writes the old `before`/`tagged` JSON shape. Those records are ignored by
+the ranker server; the CLI is no longer interoperable.
 
 ---
 

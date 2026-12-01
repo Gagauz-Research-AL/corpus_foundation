@@ -7,7 +7,7 @@ from ranker_server_files.config import (
     LABEL_STUDIO_API_KEY, LABEL_STUDIO_URL, RANKER_PORT, RANKER_PROJECTS_DIR,
 )
 from ranker_server_files.handlers import (
-    handle_predict, handle_push, handle_setup, handle_webhook,
+    handle_export, handle_predict, handle_push, handle_setup, handle_webhook,
 )
 from ranker_server_files.ls_client import LabelStudioClient
 
@@ -47,6 +47,11 @@ def webhook_named(project_name):
 @app.route('/<project_name>/push', methods=['POST'])
 def push_named(project_name):
     return handle_push(project_name)
+
+
+@app.route('/<int:project_id>/export', methods=['POST'])
+def export_project(project_id):
+    return handle_export(project_id)
 
 
 @app.route('/predict', methods=['POST'])

@@ -7,9 +7,10 @@ without the original conversation. Read it fully before touching code.
 
 Status: core Stages 1-5 are implemented and the corpus artifacts have been
 regenerated (155 files, 44,348 exported tasks, 0 inline XML tags). The full test
-suite passes (179 tests; the strict lorem integration test is skipped in the
-default environment and passes with the experiment venv). `relative_path` is
-implemented in Stages 1-2 and flows through Stage 5 into ranker task data. Stage 2 is byte-for-byte idempotent across
+suite passes (199 tests; the strict lorem integration test is skipped in the
+default environment and passes with the experiment venv). `relative_path` is a
+directory-only prefix implemented in Stages 1-2 and passed through Stage 5 into
+ranker task data. Stage 2 is byte-for-byte idempotent across
 reruns. The manual review schema (§22.2) is implemented: `original` /
 `corrected`, `source`, one file for approved and rejected records, no legacy
 support. §21 text-tagger UI fixes are implemented and confirmed by the user.
@@ -20,7 +21,7 @@ tag-click replacement prefill is committed in text-tagger `10f0c89` and confirme
 by the user on 2026-11-26. §36 manual-corpus singleton/durable writes and §38
 `/push` setup recovery are committed in parent `c3932ec`; their text-tagger-side
 counterparts, plus §37 reject-approved/strict-NACK behavior, are committed in
-text-tagger `ffebaa1`. Automated checks currently pass (179 parent tests, 74
+text-tagger `ffebaa1`. Automated checks currently pass (199 parent tests, 78
 text-tagger tests) and the user confirmed the behavior on 2026-11-27. §35 (number
 normalization for perplexity), §39 (initial training), and §40 (Morfessor model
 persistence) are implemented and verified on 2026-11-27 with no commit made.
@@ -37,9 +38,12 @@ all-top-10 lorem test now passes after removing three poem-like sentences from
 the eval split. §31 (source-coordinate traceability) is verified as already
 implemented on 2026-11-28 with no code changes; coordinates are persisted in the
 manual corpus. §46 (async webhook acceptance plus SQLite dispatch transaction
-registry) is implemented and verified on 2026-12-01. Remaining work is the rest
-of the downstream backlog (Sections 20-34 except §31 and §33). Section 15
-records the resolved OPEN decisions.
+registry) is implemented and verified on 2026-12-01. §47 (SQLite manual-corpus
+store with on-demand JSON export) is implemented and verified on 2026-12-01.
+§48 (startup batch, batch `/push`, directory-prefix `relative_path`, browser
+export download) is implemented and verified on 2026-12-01.
+Remaining work is the rest of the downstream backlog (Sections 20-34 except §31
+and §33). Section 15 records the resolved OPEN decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
 This file is the permanent progress ledger.
@@ -337,13 +341,13 @@ def main():
 - For each file, write registry entry:
   `{file_name, relative_path, directory, unprocessed_pages}`.
   - `file_name` stays the basename (used for display in Stage 5).
-  - `relative_path` is the POSIX-style path relative to `--directory`
-    (e.g. `2014/foo.pdf`); for flat layouts it equals `file_name`.
-- `skip.json` is keyed by `relative_path` only. Flat layouts still work because
-  their `relative_path` equals the basename; there is no basename fallback.
+  - `relative_path` is the POSIX directory prefix relative to `--directory`
+    (e.g. `2014` or `2014/books`); for flat layouts it is `""`.
+- `skip.json` is keyed by the full relative file path
+  (`relative_path + "/" + file_name`), not by the prefix.
 - Fail fast on PDF read errors.
 - Nested subdirectories now round-trip: Stage 2 rebuilds the path from
-  `directory` + `relative_path`.
+  `directory` + `relative_path` + `file_name`.
 
 ### Verification
 
@@ -1102,10 +1106,10 @@ Stage 5:
    pipeline.
 3. Docs updates beyond `USAGE.md` and `Dockerfile`: **resolved**. `README.md` now
    documents the v2 pipeline.
-4. Stage 1 nested-directory behavior: **resolved** — `relative_path` (POSIX,
-   relative to `--directory`) is required; `file_name` stays the basename.
-   Stage 2 rebuilds paths from `directory` + `relative_path`; `skip.json` is
-   keyed by `relative_path` only (no basename fallback).
+4. Stage 1 nested-directory behavior: **resolved** — `relative_path` is the
+   required POSIX directory prefix; `file_name` stays the basename. Stage 2
+   rebuilds paths from `directory` + `relative_path` + `file_name`; `skip.json`
+   is keyed by the full relative file path.
 
 ## 16. Do-not-do list
 
@@ -1167,9 +1171,9 @@ After each stage, report:
 - Stage 2 phone detection keeps the extra leading-hyphen and date-like guards.
 - Stage 5 wraps the inline splitter with private-use placeholders for
   URL/email/phone words (U+E000/U+E001) so sentences do not split inside them.
-- Stage 1/2: `relative_path` is required (POSIX, relative to `directory`);
-  `file_name` stays the basename; `skip.json` keys on `relative_path` only (flat
-  layouts still work because `relative_path` equals the basename).
+- Stage 1/2: `relative_path` is the required POSIX directory prefix only (`""`
+  for flat files, `"2014/books"` for nested files); `file_name` stays the
+  basename; `skip.json` keys on the full relative file path.
 - §21 text-tagger fixes are implemented in text-tagger commit `79947d9` and were
   confirmed by the user on 2026-11-26.
 - §23 fetch-next-batch reload glyph is implemented in text-tagger commit
@@ -1196,9 +1200,11 @@ After each stage, report:
   2026-11-27.
 - §36 manual-corpus identity is `(source.file_name, source.relative_path,
   source.page_nr, source.sentence_index)`, string-normalized; `total_sentences`
-  and `original` are not guards. Incoming records with missing/empty coordinates
-  get HTTP 400 before corpus or cache mutation. Repeated submissions replace all
-  matching records; existing files are not migrated at startup.
+  and `original` are not guards. Incoming records with a missing/empty
+  `file_name` or invalid numeric coordinates get HTTP 400 before corpus or cache
+  mutation; §48 allows an empty `relative_path` for flat files. Repeated
+  submissions replace all matching records; existing files are not migrated at
+  startup.
 - §36 writes are atomic and durable by default; `RANKER_MANUAL_CORPUS_BUFFERED_MODE`
   and `RANKER_MANUAL_CORPUS_FLUSH_SECONDS` provide opt-in buffered development
   mode. Caches are rebuilt after each accepted upsert.
@@ -1243,6 +1249,16 @@ After each stage, report:
   table, or pointer is added. `Dockerfile.ranker` explicitly installs
   `libsqlite3-0` and `sqlite3`; Python uses the stdlib `sqlite3` module.
   Text-tagger timeouts increased by 5 seconds each.
+- §47 is implemented and verified on 2026-12-01. The manual corpus moved to a
+  separate per-project `manual_corpus.sqlite3` as a blunt refactor, not a
+  migration: existing `manual_tagged_corpus.json` is ignored and never used as
+  seed data. `source` is flattened into columns, `tags` stays JSON, and internal
+  `created_at`/`updated_at` are added for debugging but not exported. The
+  15-second buffered mode is preserved using a dirty-identity set. JSON is an
+  output-only artifact written by `POST /<int:project_id>/export`; there is no
+  plain `/export`. Text-tagger hardcodes project ID `1`, calls `/1/export`, and
+  exposes the Export button. Parent suite: 194 tests OK, 1 skipped. Text-tagger:
+  76 tests OK; `node static/logic.test.js` passes.
 - Next feature is the next uncompleted downstream backlog item.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
@@ -2379,3 +2395,254 @@ Tests:
 - `/push` and automatic dispatch cannot claim the same item.
 
 See `HANDOFF.md` for the implementation brief.
+
+## 47. Ranker-server: SQLite manual corpus + on-demand export (implemented)
+
+Status: implemented and verified on 2026-12-01. See `HANDOFF.md`.
+
+Goal:
+- Replace the full-file `manual_tagged_corpus.json` rewrite with a separate
+  per-project SQLite store.
+- Keep the existing 15-second buffered mode.
+- Make `manual_tagged_corpus.json` output-only, written only by an explicit
+  export endpoint.
+- Flatten `source` into columns; keep `tags` as JSON dynamic metadata.
+- Add internal `created_at`/`updated_at` for debugging.
+
+Decisions:
+- Separate DB:
+  `<RANKER_PROJECTS_DIR>/<project>/manual_corpus.sqlite3`.
+- Blunt refactor, not a migration:
+  - do not read `manual_tagged_corpus.json` at startup;
+  - do not seed from it;
+  - create an empty DB when missing;
+  - leave the old JSON untouched until an explicit export overwrites it.
+- Identity is `(file_name, relative_path, page_nr, sentence_index)`.
+- No application-level row ID; SQLite `rowid` is only for export ordering.
+- `source` fields become columns:
+  `file_name`, `relative_path`, `page_nr`, `sentence_index`,
+  `total_sentences`.
+- `tags` is JSON text: `NULL` means no `tags` key, `'[]'` means empty list,
+  `'null'` means explicit null.
+- `created_at` is set on first insert and preserved on replacement;
+  `updated_at` changes on every upsert. Neither is exported.
+- WAL, `synchronous=NORMAL`, `busy_timeout=5000`,
+  `wal_autocheckpoint=1000`.
+- Keep `RANKER_MANUAL_CORPUS_BUFFERED_MODE` and
+  `RANKER_MANUAL_CORPUS_FLUSH_SECONDS`; Docker remains buffered at 15 seconds.
+- No plain `/export`; export is project-scoped.
+- Text-tagger hardcodes its project ID to `1` for export.
+- Legacy `tagger.py` remains a later follow-up.
+
+Schema:
+
+```sql
+CREATE TABLE IF NOT EXISTS manual_corpus (
+    file_name       TEXT NOT NULL,
+    relative_path   TEXT NOT NULL,
+    page_nr         INTEGER NOT NULL,
+    sentence_index  INTEGER NOT NULL,
+    original        TEXT NOT NULL,
+    corrected       TEXT,
+    rejected        INTEGER NOT NULL CHECK (rejected IN (0, 1)),
+    author          TEXT,
+    total_sentences INTEGER,
+    tags            TEXT CHECK (tags IS NULL OR json_valid(tags)),
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (file_name, relative_path, page_nr, sentence_index)
+);
+```
+
+Dirty records:
+- “Dirty” means changed in memory but not yet written to SQLite.
+- The store keeps a set of identity tuples, not row IDs.
+- Repeated edits to one identity before a flush collapse into one write.
+- A failed flush keeps the dirty set pending for the next tick.
+- Immediate mode writes SQLite before mutating memory/caches.
+
+Startup:
+- `ProjectState` gets `manual_db_path`.
+- Load from `manual_corpus.sqlite3` when present.
+- Create an empty DB when absent.
+- Never read the legacy JSON.
+- Validate approved entries and rebuild caches after load.
+
+Export:
+- `ManualCorpusStore.export_json()` flushes pending dirty records first, reads
+  rows in `rowid` order, reconstructs the existing JSON shape, and atomically
+  writes `manual_tagged_corpus.json`.
+- Ranker route: `POST /<int:project_id>/export`; no plain `/export`.
+- Resolve the numeric ID through `config["ls_project_id"]`; return 404 when no
+  project matches. “Project ID” means the Label Studio project ID, not the
+  ranker directory name.
+- Text-tagger: `POST /api/export` proxies to `/1/export`; add an Export button
+  next to the backlog reload control and toast success/failure.
+
+Files:
+- `ranker_server_files/manual_corpus_sqlite.py` — new repository.
+- `ranker_server_files/manual_corpus.py` — dirty-set buffered store and export.
+- `ranker_server_files/project.py` — DB path and DB load.
+- `ranker_server_files/handlers.py` — `handle_export`.
+- `ranker_server.py` — project-scoped export route.
+- `tests/test_ranker_server_v2.py`, `tests/test_e2e_alignment.py` — seed SQLite,
+  not JSON.
+- `/workspace/text-tagger/server.py`, `static/index.html`, `test_server.py` —
+  export proxy and UI.
+- `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
+
+Tests:
+- Schema, identity uniqueness, tag JSON round-trip.
+- `created_at` preserved and `updated_at` refreshed on replacement.
+- Replacement moves to the end of export order.
+- Buffered mode writes only dirty identities after the tick.
+- Failed flush keeps dirty state; close flushes pending records.
+- Restart loads from SQLite; legacy JSON is ignored.
+- Empty DB exports `[]`; export overwrites JSON only on demand.
+- Project-scoped export resolves by LS project ID and returns 404 when missing.
+- Text-tagger export proxy success/failure.
+- Parent suite, text-tagger suite, and `node static/logic.test.js` remain green.
+
+Implementation:
+- Added `manual_corpus_sqlite.py` with the flattened schema and repository.
+- Refactored `ManualCorpusStore` to use dirty-identity buffered writes and
+  on-demand JSON export.
+- `ProjectState` loads only from SQLite and ignores the legacy JSON file.
+- Added `ProjectRegistry.find_by_ls_project_id()`.
+- Added `POST /<int:project_id>/export` and `handle_export()`.
+- Text-tagger added `POST /api/export`, the Export button, and toast handling.
+
+Verification:
+- Parent: 194 tests OK, 1 skipped.
+- Text-tagger: 76 tests OK.
+- `node static/logic.test.js`: all tests passed.
+
+
+## 48. Startup batch, batch `/push`, `relative_path`, browser export (implemented)
+
+Status: implemented and verified on 2026-12-01. See `HANDOFF.md`.
+
+Goal:
+- Make an empty text-tagger receive its first batch automatically.
+- Make manual ranker `POST /push` dispatch a full configured batch.
+- Make `relative_path` a directory prefix only.
+- Download the manual-corpus export through the browser while keeping the
+  server-side JSON file.
+
+Decisions:
+- `/setup` always dispatches one batch. There is no `dispatch` flag and no
+  ranker-vs-Label-Studio split.
+- Text-tagger starts serving before its one startup `/setup` call; no retry loop
+  and no separate startup `/push`.
+- `/push` uses `project.config["batch_size"]`, imports the whole batch once,
+  marks one transaction successful, and returns `count` plus `indices`.
+- `relative_path` is `""` for flat files and a slash-separated directory prefix
+  such as `2014/books` for nested files; it never contains `file_name`.
+- `skip.json` stays keyed by the full relative file path.
+- No migration or compatibility shim. Existing derived/ranker/text-tagger data
+  must be recreated.
+- Export keeps `<project>/manual_tagged_corpus.json`, returns `entries`, and
+  text-tagger serves the JSON array as an attachment.
+
+Implementation:
+- `handlers.py`: setup dispatch is unconditional; `/push` dispatches a batch;
+  export returns `filename` and `entries`.
+- `manual_corpus.py`: added `export_with_entries()`; `export_json()` remains
+  `(path, count)`.
+- Stage 1 stores `posixpath.dirname(full_relative_path)` while skip lookup uses
+  the full path.
+- Stage 2 rebuilds `directory/relative_path/file_name` and builds skip keys from
+  the full relative path.
+- Stage 5 passes the prefix through unchanged.
+- Manual-corpus identity accepts an empty `relative_path` for flat files while
+  still rejecting empty `file_name`.
+- Text-tagger starts `serve_forever()` before `/setup`, calls `/push` once,
+  downloads `/api/export` as a Blob, and shows `X-Export-Count`.
+- Regenerated `registry.json`, `raw_corpus_v2.json`,
+  `dehyphenised_corpus_v2.json`, `deromanised_corpus_v2.json`, and
+  `labelstudio_import_v2.json` (155 files, 44,348 tasks, all flat files use
+  `relative_path == ""`).
+
+Verification:
+- Parent: 199 tests OK, 1 skipped.
+- Text-tagger: 78 tests OK.
+- `node static/logic.test.js`: all tests passed.
+
+
+## 49. Text-tagger SQLite backlog (future, not implemented)
+
+Status: future backlog. Not implemented as part of §48.
+
+Goal:
+- Replace text-tagger's single `backlog.json` store with SQLite3 so normal
+  reviews no longer rewrite and fsync the entire backlog file on every change.
+- Reduce HDD/SSD write amplification and make persistence scale better with a
+  large queue.
+
+Current problem:
+- `JsonBacklogRepository` atomically rewrites the whole JSON backlog for each
+  import, tag update, status change, and migration.
+- The file grows with the queue, so each review becomes progressively more
+  expensive and wears the disk more than a row-level update would.
+
+Proposed scope:
+- Add a SQLite3 repository behind the existing repository interface in
+  `/workspace/text-tagger/backlog.py`; keep API response shapes unchanged.
+- Store tasks in a `tasks` table with JSON for `data`/`predictions` where useful,
+  plus indexed `id`, `source_key`, and `status` columns.
+- Keep tags explicit in task data (or a normalized tag table if it preserves the
+  current API and ordering); do not infer tags from scores.
+- Use one transaction per mutation, WAL mode, `synchronous=NORMAL`,
+  `busy_timeout`, and the existing lock discipline for multi-threaded requests.
+- Preserve idempotent imports, FIFO arrival order, status values,
+  pagination/windowing, tag normalization, and atomic durability semantics.
+- Make the DB path configurable (for example `BACKLOG_DB`); keep
+  `BACKLOG_FILE` only for explicit migration or JSON export.
+- Decide and document migration behavior for an existing `backlog.json`
+  (explicit one-time import is preferred over silently deleting or ignoring it).
+- Add optional JSON backup/export for operational safety.
+- Docker/volume docs change only when explicitly requested.
+
+Tests:
+- Repository parity against the JSON implementation for imports, duplicates,
+  pagination, tags, status transitions, and reloads.
+- Reopen persistence and concurrent request behavior.
+- Migration from a legacy `backlog.json`.
+- Existing text-tagger Python and Node suites remain green.
+
+
+## 50. Manual-corpus export as JSONL (bug / future, not implemented)
+
+Status: reported, not implemented.
+
+Problem:
+- `manual_tagged_corpus.json` is currently a pretty-printed JSON array.
+- The export should be proper JSONL: one complete manual-corpus record per line,
+  no enclosing array, and a trailing newline after the final record.
+
+Expected behavior:
+- `ManualCorpusStore.export_with_entries()` still flushes pending writes and reads
+  rows in `rowid` order.
+- The server-side file writes one compact JSON object per line instead of
+  `json.dump(entries, indent=2)` with `[` / `]`.
+- `/api/export` returns the same JSONL payload for the browser download, with
+  one record per line.
+- Keep the existing record shape and ordering semantics.
+- Confirm before implementation whether the download filename becomes
+  `manual_tagged_corpus.jsonl` or stays `manual_tagged_corpus.json`.
+
+Files likely affected:
+- `ranker_server_files/manual_corpus.py` — JSONL atomic writer/export helper.
+- `ranker_server_files/handlers.py` — export response metadata if needed.
+- `/workspace/text-tagger/server.py`, `static/index.html` — download filename and
+  content type if the extension changes.
+- `tests/test_ranker_server_v2.py`, `/workspace/text-tagger/test_server.py` —
+  JSONL assertions.
+- `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
+
+Tests:
+- Export writes one parseable JSON object per non-empty line.
+- No enclosing array and a trailing newline are present.
+- Empty corpus exports as an empty payload.
+- Row order matches SQLite `rowid` order.
+- Browser export returns JSONL with matching record count.

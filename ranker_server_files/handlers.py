@@ -104,7 +104,7 @@ def _configure_project(project_name, project, data, dispatch):
     else:
         logger.info(f"[{project_name}] WARNING: could not extract LS project ID from request body")
 
-    if dispatch and len(project._dispatched_indices) == 0:
+    if dispatch:
         dispatch_batch(project)
     return ls_id
 
@@ -244,31 +244,60 @@ def handle_push(project_name):
     if not ls_id:
         return jsonify({"result": "error", "message": "No LS project ID configured"}), 400
 
-    batch = get_next_batch(project, 1)
+    batch_size = project.config.get("batch_size", DEFAULT_BATCH_SIZE)
+    batch = get_next_batch(project, batch_size)
     if not batch:
         return jsonify({"result": "ok", "message": "No undispatched sentences remaining"})
 
-    entry = batch[0]
-    tx_id = entry.get("tx_id")
-    task_data = build_ls_tasks(project, [entry])[0]
-    raw_text = task_data["data"]["raw_text"]
+    tx_id = batch[0].get("tx_id")
+    ls_tasks = build_ls_tasks(project, batch)
+    indices = [entry["idx"] for entry in batch]
+    first_index = indices[0]
+    raw_text = ls_tasks[0]["data"]["raw_text"]
 
     try:
-        label_studio.instance().projects.import_tasks(id=int(ls_id), request=[task_data])
+        label_studio.instance().projects.import_tasks(id=int(ls_id), request=ls_tasks)
         mark_batch_success(project, tx_id)
-        project._dispatched_indices.add(entry["idx"])
-        logger.info(f"[{project_name}] /push dispatched sentence {entry['idx']}")
+        project._dispatched_indices.update(indices)
+        logger.info(
+            f"[{project_name}] /push dispatched {len(indices)} sentences: {indices}",
+        )
     except Exception as error:
         mark_batch_fail(project, tx_id, error)
         logger.info(f"[{project_name}] /push failed: {error}")
         return jsonify({"result": "error", "message": str(error)}), 500
 
+    count = len(indices)
     return jsonify({
         "result": "ok",
-        "message": "Pushed 1 sentence",
-        "index": entry["idx"],
+        "message": f"Pushed {count} sentence{'s' if count != 1 else ''}",
+        "count": count,
+        "indices": indices,
+        "index": first_index,
         "raw_text": raw_text[:120],
     })
+
+
+def handle_export(project_id):
+    project = project_registry.find_by_ls_project_id(project_id)
+    if project is None:
+        return jsonify({
+            "result": "error",
+            "message": f"unknown project ID: {project_id}",
+        }), 404
+    try:
+        path, entries = project.manual_corpus.export_with_entries()
+    except Exception as error:
+        logger.exception("[%s] Manual corpus export failed", project.name)
+        return jsonify({"result": "error", "message": str(error)}), 500
+    return jsonify({
+        "result": "ok",
+        "project": project.name,
+        "path": path,
+        "filename": "manual_tagged_corpus.json",
+        "count": len(entries),
+        "entries": entries,
+    }), 200
 
 
 def _word_perplexities(text, ranker):

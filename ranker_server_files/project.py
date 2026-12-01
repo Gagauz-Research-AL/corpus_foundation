@@ -4,7 +4,7 @@ import os
 import threading
 
 from tagger_files.sentence_ranker import SentenceRanker
-from tagger_files.utils import extract_words, strip_tags
+from tagger_files.utils import strip_tags
 
 from ranker_server_files.config import (
     DEFAULT_BATCH_SIZE,
@@ -19,9 +19,11 @@ from ranker_server_files.manual_corpus import (
     identity_key,
     import_identity_keys,
     is_approved_entry,
+    rebuild_manual_caches,
     register_atexit_flush,
     validate_approved_entries,
 )
+from ranker_server_files.manual_corpus_sqlite import ManualCorpusRepository
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -36,6 +38,7 @@ class ProjectState:
         self.config_path = os.path.join(self.base, "config.json")
         self.import_path = os.path.join(self.base, "import.json")
         self.manual_path = os.path.join(self.base, "manual_tagged_corpus.json")
+        self.manual_db_path = os.path.join(self.base, "manual_corpus.sqlite3")
         self.models_dir = os.path.join(self.base, "models")
         self.dispatch_db_path = os.path.join(self.base, "dispatch.sqlite3")
 
@@ -275,11 +278,12 @@ class ProjectRegistry:
         if load_models is not None:
             load_models()
 
-        project.tagged_data, known, old_texts = self._load_manual_tagged(project)
-        project.known_words.update(known)
-        project.ranker._tagged_texts = [strip_tags(t) for t in old_texts]
+        project.tagged_data = self._load_manual_corpus(project)
+        project.validate_approved_entries(project.tagged_data)
+        rebuild_manual_caches(project)
         project.manual_corpus = ManualCorpusStore(
             project,
+            project.manual_db_path,
             project.manual_path,
             project.tagged_data,
             buffered_mode=MANUAL_CORPUS_BUFFERED_MODE,
@@ -319,25 +323,34 @@ class ProjectRegistry:
             json.dump(project.config, f, indent=2)
 
     @staticmethod
-    def _load_manual_tagged(project):
-        if not os.path.exists(project.manual_path):
-            return [], set(), []
-        with open(project.manual_path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-        project.validate_approved_entries(data)
-        known = set()
-        old_texts = []
-        for entry in data:
-            if not is_approved_entry(entry):
-                continue
-            corrected = entry["corrected"]
-            known.update(extract_words(corrected))
-            old_texts.append(corrected)
-        return data, known, old_texts
+    def _load_manual_corpus(project):
+        repository = ManualCorpusRepository(project.manual_db_path)
+        try:
+            return repository.load_all()
+        finally:
+            repository.close()
 
-    @staticmethod
-    def _save_manual_tagged(project):
-        atomic_write_json(project.manual_path, project.tagged_data)
+    def find_by_ls_project_id(self, project_id):
+        target = str(project_id)
+        for project in self._projects.values():
+            if str(project.config.get("ls_project_id")) == target:
+                return project
+        if not os.path.isdir(RANKER_PROJECTS_DIR):
+            return None
+        for entry in os.listdir(RANKER_PROJECTS_DIR):
+            project_dir = os.path.join(RANKER_PROJECTS_DIR, entry)
+            config_path = os.path.join(project_dir, "config.json")
+            import_path = os.path.join(project_dir, "import.json")
+            if not os.path.isfile(config_path) or not os.path.isfile(import_path):
+                continue
+            try:
+                with open(config_path, "r", encoding="utf-8") as handle:
+                    config = json.load(handle)
+            except (OSError, ValueError):
+                continue
+            if str(config.get("ls_project_id")) == target:
+                return self.load_or_create(entry)
+        return None
 
 
 project_registry = ProjectRegistry()

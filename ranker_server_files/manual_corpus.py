@@ -8,6 +8,8 @@ from pathlib import Path
 
 from tagger_files.utils import extract_words, strip_tags
 
+from ranker_server_files.manual_corpus_sqlite import ManualCorpusRepository
+
 logger = logging.getLogger(__name__)
 if not logger.handlers:
     logger.addHandler(logging.StreamHandler())
@@ -25,11 +27,12 @@ class UnmatchedApprovedSentence(InvalidManualCorpusRecord):
     """Raised when an approved correction has no matching import sentence."""
 
 
-def _normalize_string_coordinate(source, field):
+def _normalize_string_coordinate(source, field, allow_empty=False):
     value = source.get(field)
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or (not allow_empty and not value.strip()):
+        requirement = "a string" if allow_empty else "a non-empty string"
         raise InvalidManualCorpusRecord(
-            f"manual corpus source.{field} must be a non-empty string"
+            f"manual corpus source.{field} must be {requirement}"
         )
     return value.strip()
 
@@ -63,7 +66,7 @@ def require_identity_key(source):
         raise InvalidManualCorpusRecord("manual corpus source must be an object")
     return (
         _normalize_string_coordinate(source, "file_name"),
-        _normalize_string_coordinate(source, "relative_path"),
+        _normalize_string_coordinate(source, "relative_path", allow_empty=True),
         _normalize_integer_coordinate(source, "page_nr"),
         _normalize_integer_coordinate(source, "sentence_index"),
     )
@@ -239,16 +242,20 @@ class ManualCorpusPeriodicFlusher:
 
 
 class ManualCorpusStore:
-    """Owns the in-memory manual-corpus records and their durable state."""
+    """Owns the in-memory manual-corpus records and their SQLite state."""
 
-    def __init__(self, project, path, entries, buffered_mode=False,
+    def __init__(self, project, db_path, export_path, entries, buffered_mode=False,
                  flush_seconds=60, timer_factory=None):
         self.project = project
-        self.path = Path(path)
+        self.db_path = Path(db_path)
+        self.export_path = Path(export_path)
+        self.path = self.export_path
         self.entries = entries
         self.buffered_mode = bool(buffered_mode)
         self._lock = threading.RLock()
         self._closed = False
+        self._dirty = set()
+        self._repository = ManualCorpusRepository(self.db_path)
         self._flusher = None
         if self.buffered_mode:
             self._flusher = ManualCorpusPeriodicFlusher(
@@ -274,32 +281,53 @@ class ManualCorpusStore:
         with self._lock:
             if self._closed:
                 raise RuntimeError("manual corpus store is closed")
-            new_entries = [
-                existing for existing in self.entries
-                if identity_key(existing) != key
-            ]
-            new_entries.append(entry)
-
             if not self.buffered_mode:
-                atomic_write_json(self.path, new_entries)
-
-            self.entries[:] = new_entries
+                self._repository.upsert(entry)
+            self._replace_entry(key, entry)
             rebuild_manual_caches(self.project)
             self.project.mark_dataset_changed()
-
             if self._flusher is not None:
+                self._dirty.add(key)
                 self._flusher.mark_pending()
+
+    def _replace_entry(self, key, entry):
+        new_entries = [
+            existing for existing in self.entries
+            if identity_key(existing) != key
+        ]
+        new_entries.append(entry)
+        self.entries[:] = new_entries
+
+    def _pending_entries(self):
+        return [
+            entry for entry in self.entries
+            if identity_key(entry) in self._dirty
+        ]
 
     def _flush_pending(self):
         with self._lock:
             if self._flusher is None or not self._flusher.hasPendingChanges:
                 return
-            atomic_write_json(self.path, list(self.entries))
+            self._repository.upsert_many(self._pending_entries())
+            self._dirty.clear()
             self._flusher.mark_flushed()
 
     def flush(self):
         if self._flusher is not None:
             self._flush_pending()
+
+    def export_with_entries(self):
+        self.flush()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("manual corpus store is closed")
+            entries = self._repository.load_all()
+            atomic_write_json(self.export_path, entries)
+            return os.fspath(self.export_path), entries
+
+    def export_json(self):
+        path, entries = self.export_with_entries()
+        return path, len(entries)
 
     def close(self):
         with self._lock:
@@ -307,8 +335,12 @@ class ManualCorpusStore:
                 return
             self._closed = True
             flusher = self._flusher
-        if flusher is not None:
-            flusher.close()
+        try:
+            if flusher is not None:
+                flusher.close()
+        finally:
+            with self._lock:
+                self._repository.close()
 
 
 def register_atexit_flush(store):
