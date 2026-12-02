@@ -7,6 +7,13 @@ from tagger_files.utils import extract_words, strip_tags
 from ranker_server_files.config import DEFAULT_BATCH_SIZE
 from ranker_server_files.dispatch_tx import FAIL, IN_PROGRESS, SourceIdentity
 from ranker_server_files.ls_client import label_studio
+from ranker_server_files.tag_candidates import (
+    add_source_words,
+    auto_tag_types_for_kinds,
+    enrich_tags,
+    group_action_tags,
+    validate_task_data,
+)
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -157,13 +164,140 @@ def get_next_batch(project, batch_size):
     return []
 
 
+def _apply_learned_rewrites(project, text, tags):
+    bank = getattr(project, "tag_transitions", None)
+    if bank is None:
+        return text, tags, False
+
+    groups = group_action_tags(tags)
+    if not groups:
+        return text, tags, False
+
+    plans = []
+    for group in groups:
+        source_words = {
+            tag.get("source_word")
+            for tag in group["tags"]
+            if isinstance(tag.get("source_word"), str)
+            and tag.get("source_word")
+        }
+        if len(source_words) != 1:
+            continue
+        source_word = next(iter(source_words))
+        targets = bank.lookup(group["kinds"], source_word)
+        if len(targets) == 1:
+            target_word = targets[0]["target_word"]
+            if target_word and target_word != source_word:
+                plans.append({
+                    "left_pos": group["left_pos"],
+                    "right_pos": group["right_pos"],
+                    "target_word": target_word,
+                    "source_word": source_word,
+                    "group": group,
+                })
+        elif len(targets) > 1:
+            for tag in group["tags"]:
+                candidates = tag.setdefault("candidates", [])
+                for target in targets:
+                    target_word = target["target_word"]
+                    if target_word not in candidates:
+                        candidates.append(target_word)
+
+    if not plans:
+        return text, tags, False
+
+    tag_groups = {}
+    for group in groups:
+        for tag in group["tags"]:
+            tag_groups[id(tag)] = group
+
+    new_text = text
+    for plan in sorted(plans, key=lambda item: item["left_pos"], reverse=True):
+        left_pos = plan["left_pos"]
+        right_pos = plan["right_pos"]
+        replacement = plan["target_word"]
+        delta = len(replacement) - (right_pos - left_pos)
+        new_text = new_text[:left_pos] + replacement + new_text[right_pos:]
+        for tag in tags:
+            tag_left = tag["left_pos"]
+            tag_right = tag["right_pos"]
+            if (tag_left, tag_right) == (left_pos, right_pos):
+                tag["right_pos"] = left_pos + len(replacement)
+            elif tag_left >= right_pos:
+                tag["left_pos"] = tag_left + delta
+                tag["right_pos"] = tag_right + delta
+            elif tag_right > left_pos and tag_left < right_pos:
+                tag["left_pos"] = min(tag_left, left_pos)
+                tag["right_pos"] = max(
+                    tag_right + delta, left_pos + len(replacement),
+                )
+
+    auto_tags_by_group = {}
+    for plan in plans:
+        group = plan["group"]
+        group_tags = group["tags"]
+        left_pos = group_tags[0]["left_pos"]
+        right_pos = group_tags[0]["right_pos"]
+        candidates = []
+        for tag in group_tags:
+            for candidate in tag.get("candidates", []):
+                if candidate not in candidates:
+                    candidates.append(candidate)
+        if plan["source_word"] not in candidates:
+            candidates.append(plan["source_word"])
+
+        base = dict(group_tags[0])
+        base["left_pos"] = left_pos
+        base["right_pos"] = right_pos
+        base["source_word"] = plan["source_word"]
+        base["candidates"] = list(candidates)
+        auto_tags = []
+        for auto_type in auto_tag_types_for_kinds(group["kinds"]):
+            auto_tag = dict(base)
+            auto_tag["type"] = auto_type
+            auto_tag["candidates"] = list(candidates)
+            auto_tags.append(auto_tag)
+        auto_tags_by_group[id(group)] = auto_tags
+
+    rewritten_tags = []
+    emitted_groups = set()
+    for tag in tags:
+        group = tag_groups.get(id(tag))
+        if group is None:
+            rewritten_tags.append(tag)
+            continue
+        group_id = id(group)
+        if group_id in emitted_groups:
+            continue
+        rewritten_tags.extend(auto_tags_by_group.get(group_id, []))
+        emitted_groups.add(group_id)
+
+    return new_text, rewritten_tags, True
+
+
 def build_ls_tasks(project, batch):
     ls_tasks = []
     for entry in batch:
         s = project._sentences[entry["idx"]]
         data = dict(s.get("data") or {})
+        context = {
+            "project": getattr(project, "name", ""),
+            "task_index": entry["idx"],
+            "file_name": s.get("file_name", ""),
+            "relative_path": s.get("relative_path", ""),
+            "page_nr": s.get("page_nr", 0),
+            "sentence_index": s.get("sentence_index", 0),
+        }
+        tags = validate_task_data(data, s["text"], context)
+        tags = add_source_words(s["text"], tags)
+        rewritten_text, tags, autocorrected = _apply_learned_rewrites(
+            project, s["text"], tags,
+        )
+        data['tags'] = enrich_tags(rewritten_text, tags, context)
         data['original'] = s["text"]
-        data['raw_text'] = s["text"]
+        data['raw_text'] = rewritten_text
+        if autocorrected:
+            data['autocorrected_by_ranker'] = True
         data['file_name'] = s["file_name"]
         data['relative_path'] = s.get("relative_path") or data.get("relative_path", "")
         data['page_nr'] = s["page_nr"]
@@ -171,7 +305,6 @@ def build_ls_tasks(project, batch):
         data['total_sentences'] = s["total"]
         data['file_line'] = f'{s["file_name"]} | page {s["page_nr"] + 1}'
         data['page_line'] = f'sentence {s["sentence_index"]}/{s["total"]} ({(s["sentence_index"] / s["total"]) * 100:.0f}%)'
-        data['tags'] = s.get("tags") or data.get("tags") or []
         ls_tasks.append({
             'data': data,
             'predictions': [{

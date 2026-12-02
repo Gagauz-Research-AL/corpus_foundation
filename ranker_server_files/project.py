@@ -24,6 +24,7 @@ from ranker_server_files.manual_corpus import (
     validate_approved_entries,
 )
 from ranker_server_files.manual_corpus_sqlite import ManualCorpusRepository
+from ranker_server_files.tag_candidates import TagTransitionBank, validate_task_data
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -41,6 +42,10 @@ class ProjectState:
         self.manual_db_path = os.path.join(self.base, "manual_corpus.sqlite3")
         self.models_dir = os.path.join(self.base, "models")
         self.dispatch_db_path = os.path.join(self.base, "dispatch.sqlite3")
+        self.tag_transitions_path = os.path.join(
+            self.base, "tag_transitions.sqlite3",
+        )
+        self.tag_transitions = TagTransitionBank(self.tag_transitions_path)
 
         self.config = {
             "ls_project_id": None,
@@ -253,6 +258,14 @@ class ProjectRegistry:
             if not raw.strip():
                 skipped += 1
                 continue
+            validate_task_data(td, raw, {
+                "project": name,
+                "task_index": i,
+                "file_name": td.get("file_name", ""),
+                "relative_path": td.get("relative_path", ""),
+                "page_nr": td.get("page_nr", 0),
+                "sentence_index": td.get("sentence_index", i + 1),
+            })
             project._sentences.append({
                 "index": len(project._sentences),
                 "text": raw,
@@ -262,7 +275,6 @@ class ProjectRegistry:
                 "sentence_index": td.get("sentence_index", i + 1),
                 "total": td.get("total_sentences", 1),
                 "data": td,
-                "tags": td.get("tags") or td.get("underlines") or [],
             })
         if skipped:
             logger.info(f"[{name}] Skipped {skipped} empty tasks from import.json")
@@ -291,6 +303,7 @@ class ProjectRegistry:
         )
         register_atexit_flush(project.manual_corpus)
 
+        project.tag_transitions.initialize()
         project.initialize_dispatch_state()
         from ranker_server_files.dispatch import start_retry_loop
         start_retry_loop(project)

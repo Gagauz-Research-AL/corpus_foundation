@@ -7,7 +7,7 @@ without the original conversation. Read it fully before touching code.
 
 Status: core Stages 1-5 are implemented and the corpus artifacts have been
 regenerated (155 files, 44,348 exported tasks, 0 inline XML tags). The full test
-suite passes (199 tests; the strict lorem integration test is skipped in the
+suite passes (223 tests; the strict lorem integration test is skipped in the
 default environment and passes with the experiment venv). `relative_path` is a
 directory-only prefix implemented in Stages 1-2 and passed through Stage 5 into
 ranker task data. Stage 2 is byte-for-byte idempotent across
@@ -21,8 +21,8 @@ tag-click replacement prefill is committed in text-tagger `10f0c89` and confirme
 by the user on 2026-11-26. §36 manual-corpus singleton/durable writes and §38
 `/push` setup recovery are committed in parent `c3932ec`; their text-tagger-side
 counterparts, plus §37 reject-approved/strict-NACK behavior, are committed in
-text-tagger `ffebaa1`. Automated checks currently pass (199 parent tests, 78
-text-tagger tests) and the user confirmed the behavior on 2026-11-27. §35 (number
+text-tagger `ffebaa1`. Automated checks at that point passed (199 parent tests,
+78 text-tagger tests) and the user confirmed the behavior on 2026-11-27. §35 (number
 normalization for perplexity), §39 (initial training), and §40 (Morfessor model
 persistence) are implemented and verified on 2026-11-27 with no commit made.
 §41 (bootstrap/final training split) is implemented and supersedes §39's KenLM
@@ -42,8 +42,10 @@ registry) is implemented and verified on 2026-12-01. §47 (SQLite manual-corpus
 store with on-demand JSON export) is implemented and verified on 2026-12-01.
 §48 (startup batch, batch `/push`, directory-prefix `relative_path`, browser
 export download) is implemented and verified on 2026-12-01.
-Remaining work is the rest of the downstream backlog (Sections 20-34 except §31
-and §33). Section 15 records the resolved OPEN decisions.
+§51 (ranker-aware candidate enrichment and learned transitions) is implemented
+and verified on 2026-12-02. Remaining work is the downstream backlog (Sections
+20-34 except §31 and §33, and §49-§50). Section 15 records the resolved OPEN
+decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
 This file is the permanent progress ledger.
@@ -1259,7 +1261,27 @@ After each stage, report:
   plain `/export`. Text-tagger hardcodes project ID `1`, calls `/1/export`, and
   exposes the Export button. Parent suite: 194 tests OK, 1 skipped. Text-tagger:
   76 tests OK; `node static/logic.test.js` passes.
-- Next feature is the next uncompleted downstream backlog item.
+- §51 Phase 1 implemented and verified on 2026-12-02: strict canonical tag
+  validation at load/dispatch, removal of ranker word-only/`underlines` support,
+  and dispatch-only naive candidate enrichment on copies of import task data.
+- §51 Phase 2 implemented and verified on 2026-12-02: per-project transition
+  bank, approval learning, dispatch rewrites and auto tags, ambiguity candidates,
+  auto-rejection logging, all-tag/source_word transport, and text-tagger colors.
+  Parent suite: 223 tests OK, 1 skipped; text-tagger: 80 tests OK; Node logic
+  tests pass. Import artifact validated: 44,348 tasks and 78,696 tags.
+- §51 decisions added on 2026-12-02: remove ranker word-only tag support; send
+  all tags from text-tagger; use a separate `tag_transitions.sqlite3`; ambiguous
+  transitions keep the original and offer all targets; auto-rejections are
+  plain-text logged in `rejects.log` and do not affect the bank.
+- Text-tagger approval follow-up implemented on 2026-12-02: approvals persist
+  `corrected_text` locally while keeping original `raw_text`; display and tag
+  normalization prefer `corrected_text`, fixing reopened-tag offset drift after
+  dehyphenisation. Added reopen/reload regression tests; text-tagger suite is now
+  80 tests OK and Node logic tests pass.
+- Text-tagger Docker persistence fixed on 2026-12-02: image defaults to
+  `BACKLOG_FILE=/data/backlog.json` with a `/data` volume; `RUN.bat` mounts the
+  named `text-tagger-data` volume; docs warn that `docker compose down -v` deletes
+  stored data; startup logs the resolved backlog path.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
 - Parent `text-tagger` gitlink is still at `08e1925` (`AD`) and was not updated;
@@ -1439,12 +1461,8 @@ Use human-confirmed tags fed back from text-tagger to build/extend known word ba
 Rough scope and open questions to revisit:
 - Which tags qualify? Only human-approved/curated tags, not rejected/skipped or
   purely informational auto tags.
-- Current conflict: `drop_on_send` removes `hyphenised`,
-  `hyphenated-multi-variant`, `dehyphenised-auto`, `romanism`, and
-  `hyphenised-reduplication` before the ranker webhook. Decide whether to:
-  - include them in the webhook,
-  - add a separate feedback/export channel,
-  - or have text-tagger write a bank file directly.
+- Resolved in §51: text-tagger now sends all tags in the webhook and the
+  ranker learns approved action tags into a per-project transition bank.
 - Bank ownership/location: corpus `dehyphenise_files/` vs ranker-side store.
 - Format: one term per line vs structured records with provenance
   (file/page/sentence/author/time/tag type).
@@ -1481,35 +1499,48 @@ Requirements:
 - Add UI/logic tests for selection → prefill, multi-tag priority, and selection
   clearing.
 
-## 26. Text-tagger: basic hyphenation candidate (rough idea; discuss later)
+## 26. Text-tagger: basic hyphenation candidate (implemented via §51)
 
-When a hyphenated word/tag is selected, offer a basic candidate equal to the word
-with all hyphens removed (e.g. `premyer-minis-tru` → `premyerministru`).
+Status: implemented at dispatch on 2026-12-02. When a hyphenated word/tag is
+selected, the ranker supplies a basic candidate equal to the word with all
+hyphens removed (e.g. `premyer-minis-tru` → `premyerministru`).
 
-Rough behavior:
-- Show the candidate in the suggestion/replacement area for the selected
-  `hyphenised` tag.
-- Selecting/applying it replaces the tagged word with the candidate text.
-- Update tag offsets/tags accordingly (same-span tags, later tags shift).
+Planning decisions:
+- Candidate generation lives in the ranker at dispatch, not in text-tagger.
+- Add the naive candidate to `hyphenised` and append it to
+  `hyphenated-multi-variant` when missing.
+- Never add a naive candidate to `hyphenised-reduplication`.
 - Preserve case and surrounding punctuation.
-
-Open questions to revisit:
-- Only for `hyphenised`, or also `hyphenated-multi-variant`/legitimate terms?
-- How to handle proper hyphenated terms, reduplications, and multiple hyphens?
-- Should additional candidates (known terms, observed forms) appear later?
-- What tag/state remains after applying the candidate; is it removed, converted,
-  or kept as informational?
-- Undo/approval interactions and tests.
+- If `romanism` and a hyphen tag share the exact same span, each tag gets its own
+  naive candidate plus the combined candidate; do not copy the other tag's single
+  candidate.
+- Exact same-span collisions only; partial overlaps are not combined.
+- Preserve existing candidates first, append missing naive candidates, dedupe.
+- No text-tagger production changes are needed for this phase.
+- Phase 1 and the related Phase 2 transition bank are specified in §51.
 
 ## 27. Text-tagger "useful metadata below" (rough idea; needs revisiting)
 - After the multiple tag color have been added, it would be nice to include there a color legend of tags.
 - It needs to be dynamic as to faciltiate later added tags colors.
 - Design must be consistent with curent design-language.
 
-## 28 Ranker-server, brainstorm about adding an automatic naive deromanisation procedure
-1) Sometimes during reviews and submission, some deromanised and legit hyphenised words are being submitted
+## 28 Ranker-server: automatic naive deromanisation and learned transitions (expanded in §51; implemented)
+
+Original request:
+1) Sometimes during reviews and submission, some deromanised and legit hyphenised words are being submitted.
 2) Why should user again rewrite same word again for that category if the word was previously approved?
 3) Solution is to try and simply do a string match between the tagged romanianism and hyphenated words, and check against submitted correction by the user.
+
+Planning decisions:
+- Phase 1 adds naive deromanisation/dehyphenation candidates even when no learned
+  transition exists.
+- Phase 2 learns persistent transitions from approved human corrections.
+- Learned transitions rewrite future dispatched words and replace the tag types
+  with ranker-specific auto tags.
+- Ambiguous transitions do not rewrite; they offer all known targets as
+  candidates.
+- Auto-rejections are logged only and do not alter bank behaviour.
+- Full design, storage, and test requirements are in §51.
 
 ## 29 Ranker-server, worth to try and introduce a new tag, purely for user/operator informativity
 - Let's think about adding a new kind of tag, to emphasize new words or words with high perplexity.
@@ -2628,14 +2659,14 @@ Expected behavior:
 - `/api/export` returns the same JSONL payload for the browser download, with
   one record per line.
 - Keep the existing record shape and ordering semantics.
-- Confirm before implementation whether the download filename becomes
-  `manual_tagged_corpus.jsonl` or stays `manual_tagged_corpus.json`.
+- Rename the download/file to `manual_tagged_corpus.jsonl` and serve it as
+  `application/x-ndjson; charset=utf-8`.
 
 Files likely affected:
 - `ranker_server_files/manual_corpus.py` — JSONL atomic writer/export helper.
 - `ranker_server_files/handlers.py` — export response metadata if needed.
-- `/workspace/text-tagger/server.py`, `static/index.html` — download filename and
-  content type if the extension changes.
+- `/workspace/text-tagger/server.py`, `static/index.html` — `.jsonl` download
+  filename and `application/x-ndjson` content type.
 - `tests/test_ranker_server_v2.py`, `/workspace/text-tagger/test_server.py` —
   JSONL assertions.
 - `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
@@ -2646,3 +2677,165 @@ Tests:
 - Empty corpus exports as an empty payload.
 - Row order matches SQLite `rowid` order.
 - Browser export returns JSONL with matching record count.
+
+
+## 51. Ranker-aware naive candidates and learned transitions (implemented)
+
+Status: Phase 1 and Phase 2 implemented and verified on 2026-12-02.
+`HANDOFF.md` holds the execution brief.
+
+Goal:
+- Add naive deromanisation/dehyphenation candidates at dispatch even when the
+  ranker has no learned replacement for the word.
+- Later, learn persistent `source word -> corrected word` transitions from
+  approved human reviews and apply them on future dispatches.
+- Remove the ranker's legacy word-only tag format in favour of one canonical
+  offset-tag contract.
+
+### Canonical ranker tags and strict validation
+
+Canonical tag shape:
+
+```json
+{"left_pos": 0, "right_pos": 14, "type": "hyphenised", "candidates": []}
+```
+
+- The ranker accepts only `data.tags` with valid offsets.
+- Remove the `td.get("underlines")` fallback from `ProjectRegistry.load_or_create`.
+- Word-only tags such as `{"word": "...", "type": "..."}` are not supported.
+- Validate at project load and again at dispatch.
+- Malformed tags log full context and raise `MalformedTagError`; do not skip or
+  guess offsets.
+- Malformed means: non-object tag; missing/empty/non-string `type`; missing,
+  bool, non-integer, negative, reversed, or out-of-range offsets; or a
+  `candidates` value that is not a list of strings when present.
+- The current `labelstudio_import_v2.json` artifact is clean: 155 files,
+  44,348 tasks, 78,696 tags, all with offsets and none word-only. No corpus
+  regeneration is required for this cleanup.
+- Delete the word-only fixture/assertions from `LoadOrCreateTests`; do not retain
+  a compatibility path.
+
+### Phase 1 — naive candidates at dispatch
+
+Add `ranker_server_files/tag_candidates.py` with pure helpers for the Romanian
+mapping (`ș→ş`, `ț→ţ`, `Ș→Ş`, `Ț→Ţ`), dehyphenation, strict validation, and tag
+enrichment and the Phase 2 transition bank.
+
+Candidate rules:
+- `romanism`: add its own deromanised candidate when different.
+- `hyphenised`: add its own dehyphenated candidate when different.
+- `hyphenated-multi-variant`: preserve existing candidates, append the
+  dehyphenated candidate when missing.
+- `proper-name` and `proper-term`: add the deromanised and dehyphenated
+  candidates when different, plus the combined form when applicable.
+- `url`, `email`, and `phone`: never add naive candidates.
+- `hyphenised-reduplication`: never add a naive dehyphenated candidate.
+- Exact same-span `romanism` + hyphen tag collision:
+  - `romanism` gets own deromanised + combined candidate.
+  - hyphen tag gets own dehyphenated + combined candidate.
+  - do not copy the other tag's single candidate.
+- Partial overlaps do not combine.
+- Existing candidates stay first; naive candidates are appended, deduplicated,
+  and preserve case/order.
+- Integrate in `dispatch.build_ls_tasks`: copy the import task data, enrich its
+  tags, and assign the enriched list to the outgoing task `data["tags"]`; never
+  mutate the stored `sentence["data"]` tags.
+- No text-tagger production changes in Phase 1.
+
+### Phase 2 — learned transitions
+
+Transport:
+- Text-tagger sends **all tags**; remove `drop_on_send` filtering entirely.
+- Add `source_word` (the original raw span) to serialized tags and preserve it
+  through text-tagger storage and the webhook.
+- Learn only from approved action tags (`romanism`, `hyphenised`,
+  `hyphenated-multi-variant` and their exact combined kind set).
+- Never learn from `*-auto-ranker` tags.
+
+Storage:
+- Per-project `tag_transitions.sqlite3`, separate from the manual corpus.
+- Store positive evidence with source identity, kind set, source word, target
+  word, author, and timestamps.
+- Re-approval replaces positive rows for that identity; reject/unapprove deletes
+  them.
+- Exact-case source matching initially. No historical backfill: old manual
+  records lack action tags/source words, so learning starts after Phase 2.
+
+Dispatch:
+- Group action tags by exact span and kind set, look up the bank before Phase 1.
+- Exactly one target: rewrite the span, update all sentence tag offsets
+  right-to-left, overwrite `raw_text`, set `autocorrected_by_ranker: true`,
+  replace tag types with `deromanised-auto-ranker` /
+  `dehyphenised-auto-ranker`, and add the original word to the candidate list.
+- Combined rewrite emits both auto-ranker tags on the same span; both carry the
+  original word as a candidate.
+- Multiple targets: do not rewrite; leave the original word and add all known
+  targets to the candidate list, ordered by approval count, then latest, then
+  lexical. Continue with Phase 1 candidates.
+- No target: only Phase 1 candidates.
+- Auto-ranker tags are informational, not action-required, never taught back as
+  positive transitions, and need text-tagger colors.
+
+Auto-rejection:
+- If an auto-ranker tag returns with its final span equal to `source_word`, treat
+  it as a rejected auto-rewrite.
+- Append one plain-text line to `<project>/rejects.log` with timestamp,
+  identity, kinds, source, rejected target, and author.
+- Rejection logging has **no effect** on bank rows or auto-rewrite eligibility.
+
+### Files likely affected
+
+Parent:
+- `ranker_server_files/tag_candidates.py` — new helper module and Phase 2 bank.
+- `ranker_server_files/project.py` — remove legacy fallback; load-time validation.
+- `ranker_server_files/dispatch.py` — dispatch validation, Phase 1 enrichment,
+  Phase 2 rewrite/lookup.
+- `ranker_server_files/handlers.py` — transition learning from approved webhooks.
+- `tests/test_ranker_server_v2.py` — delete legacy fixture; add validation tests.
+- New/updated tests for candidate generation, transition bank, dispatch, and e2e.
+- `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
+
+Text-tagger (Phase 2 only):
+- `server.py` — send all tags; preserve `source_word`; keep webhook payload.
+- `backlog.py` — preserve `source_word`.
+- `static/index.html` — serialize `source_word` and original candidate.
+- `tag_rules.json` — remove `drop_on_send`; keep `action_required`.
+- `tag_color_config.json` — add auto-ranker tag colors.
+- `test_server.py`, `test_backlog.py`, `README.md`.
+
+### Tests
+
+Phase 1:
+- Malformed tags crash+log at load and dispatch.
+- Legacy word-only fixture is gone.
+- `Ședința` -> `Şedinţa`; `premyer-minis-tru` -> `premyerministru`.
+- Combined `Ședin-ța` collision produces own+combined only.
+- `proper-name`/`proper-term` get deromanised, dehyphenated, and combined
+  candidates; URL/email/phone stay untouched.
+- Multi-variant dedupe; reduplication untouched.
+- Source tags are not mutated.
+
+Phase 2:
+- All tags, including action/auto tags, reach the ranker.
+- `source_word` survives UI -> text-tagger -> webhook -> manual corpus.
+- Approval learns; re-approval replaces; reject/unapprove removes.
+- Unambiguous rewrite updates text/offsets/flag/candidates/tag types.
+- Combined rewrite emits both auto tags.
+- Ambiguous lookup keeps original and offers all targets.
+- Auto-rejection writes the plain-text log and leaves the bank unchanged.
+- Restart persistence and end-to-end approval -> next dispatch.
+
+### Verification
+
+Parent:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+Text-tagger (Phase 2):
+
+```bash
+python3 -m unittest discover -v
+node static/logic.test.js
+```

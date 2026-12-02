@@ -1,6 +1,7 @@
 import logging
+import os
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 
 from flask import jsonify, request
 
@@ -16,6 +17,11 @@ from ranker_server_files.dispatch import (
 from ranker_server_files.ls_client import label_studio
 from ranker_server_files.manual_corpus import InvalidManualCorpusRecord
 from ranker_server_files.project import project_registry
+from ranker_server_files.tag_candidates import (
+    AUTO_RANKER_TAG_TYPES,
+    auto_rejection_events,
+    learnable_transitions,
+)
 from tagger_files.scorer import tokenize, tokenize_morph
 from tagger_files.utils import (
     MORFESSOR_NUMBER_PLACEHOLDER,
@@ -51,6 +57,65 @@ def _persist_manual_entry(project, entry):
         logger.exception("[%s] Could not persist manual corpus record", project.name)
         return jsonify({"result": "error", "message": str(error)}), 500
     return None
+
+
+def _learn_transitions(project, text, tags, source, author):
+    bank = getattr(project, "tag_transitions", None)
+    if bank is None:
+        return
+    if any(
+        isinstance(tag, dict)
+        and str(tag.get("type", "")).strip().lower() in AUTO_RANKER_TAG_TYPES
+        for tag in tags
+    ):
+        return
+    records = learnable_transitions(text, tags)
+    try:
+        bank.replace_for_identity(source, records, author)
+    except Exception:
+        logger.exception("[%s] Could not update transition bank", project.name)
+
+
+def _delete_transitions(project, source):
+    bank = getattr(project, "tag_transitions", None)
+    if bank is None:
+        return
+    try:
+        bank.delete_for_identity(source)
+    except Exception:
+        logger.exception("[%s] Could not delete transitions", project.name)
+
+
+def _log_auto_rejections(project, text, tags, source, author):
+    bank = getattr(project, "tag_transitions", None)
+    events = auto_rejection_events(text, tags, bank)
+    if not events:
+        return
+    base = getattr(project, "base", None)
+    if not base:
+        logger.warning("[%s] No project base for rejects.log", project.name)
+        return
+    path = os.path.join(base, "rejects.log")
+    timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    lines = []
+    for event in events:
+        lines.append(
+            f"{timestamp} rejected-auto-rewrite "
+            f"file={source.get('file_name', '')} "
+            f"relative_path={source.get('relative_path', '')} "
+            f"page={source.get('page_nr')} "
+            f"sentence={source.get('sentence_index')} "
+            f"kinds={','.join(event['kinds'])} "
+            f"source={event['source_word']!r} "
+            f"target={event['target_word']!r} "
+            f"author={author}"
+        )
+    try:
+        os.makedirs(base, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as reject_log:
+            reject_log.write("\n".join(lines) + "\n")
+    except Exception:
+        logger.exception("[%s] Could not append rejects.log", project.name)
 
 
 def _maybe_retrain_after_manual_change(project):
@@ -182,6 +247,7 @@ def handle_webhook(project_name):
             error = _persist_manual_entry(project, entry)
             if error is not None:
                 return error
+            _delete_transitions(project, source)
             if tid is not None:
                 project.annotated_ids.add(tid)
             _schedule_async_dispatch_safely(project)
@@ -199,6 +265,10 @@ def handle_webhook(project_name):
             error = _persist_manual_entry(project, entry)
             if error is not None:
                 return error
+            _learn_transitions(project, curated_text, tags, source, author)
+            _log_auto_rejections(
+                project, curated_text, tags, source, author,
+            )
             if tid is not None:
                 project.annotated_ids.add(tid)
             _schedule_async_dispatch_safely(project)
@@ -223,6 +293,8 @@ def handle_webhook(project_name):
     elif action == "ANNOTATION_DELETED":
         task = data.get("task", {})
         tid = task.get("id")
+        source = build_source(task.get("data", {}))
+        _delete_transitions(project, source)
         if tid is not None:
             project.annotated_ids.discard(tid)
 
