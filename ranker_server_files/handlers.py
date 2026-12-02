@@ -1,8 +1,9 @@
 import logging
+import os
 import threading
 from datetime import datetime
 
-from flask import jsonify, request
+from flask import Response, jsonify, request
 
 from ranker_server_files.background import start_background_rebuild, train_project_models
 from ranker_server_files.config import DEBUG_WORD_PERPLEXITY, DEFAULT_BATCH_SIZE
@@ -362,17 +363,22 @@ def handle_export(project_id):
         }), 404
     try:
         path, entries = project.manual_corpus.export_with_entries()
+        with open(path, "rb") as handle:
+            payload = handle.read()
     except Exception as error:
         logger.exception("[%s] Manual corpus export failed", project.name)
         return jsonify({"result": "error", "message": str(error)}), 500
-    return jsonify({
-        "result": "ok",
-        "project": project.name,
-        "path": path,
-        "filename": "manual_tagged_corpus.json",
-        "count": len(entries),
-        "entries": entries,
-    }), 200
+    return Response(
+        payload,
+        status=200,
+        content_type="application/x-ndjson; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{os.path.basename(path)}"'
+            ),
+            "X-Export-Count": str(len(entries)),
+        },
+    )
 
 
 def _word_perplexities(text, ranker):

@@ -67,10 +67,27 @@ except Exception:
         def test_request_context(self, *args, **kwargs):
             return _FakeRequestContext(flask.request, kwargs.get("json"))
 
+    class _FakeResponse:
+        def __init__(self, body=b"", status=200, headers=None,
+                     content_type=None, **kwargs):
+            self.body = body if isinstance(body, bytes) else str(body).encode()
+            self.status_code = status
+            self.headers = dict(headers or {})
+            if content_type is not None:
+                self.headers["Content-Type"] = content_type
+
+        @property
+        def content_type(self):
+            return self.headers.get("Content-Type")
+
+        def get_data(self, as_text=False):
+            return self.body.decode() if as_text else self.body
+
     def _fake_jsonify(value):
         return value
 
     flask.request = _FakeRequest()
+    flask.Response = _FakeResponse
     flask.jsonify = _fake_jsonify
     flask.Flask = _FakeFlask
     sys.modules["flask"] = flask
@@ -316,7 +333,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
             self.assertEqual(payload["task"]["data"]["raw_text"], RAW_TEXT)
 
             # 4. Feed the webhook to the ranker; accepted tags are stored.
-            manual_path = Path(tmp) / "manual_approved.json"
+            manual_path = Path(tmp) / "manual_approved.jsonl"
             project, registry = self._handle_webhook(payload, manual_path)
             self.assertEqual(len(project.tagged_data), 1)
             entry = project.tagged_data[-1]
@@ -343,7 +360,10 @@ class EndToEndAlignmentTests(unittest.TestCase):
             )
             project.manual_corpus.export_json()
             self.assertEqual(
-                json.loads(manual_path.read_text(encoding="utf-8")),
+                [
+                    json.loads(line)
+                    for line in manual_path.read_text(encoding="utf-8").splitlines()
+                ],
                 project.tagged_data,
             )
 
@@ -351,7 +371,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
             rejection_payload = text_tagger_server.build_rejection_payload(job)
             self.assertNotIn("tags", rejection_payload["task"]["data"])
             self.assertNotIn("tags", rejection_payload["annotation"])
-            rejected_path = Path(tmp) / "manual_rejected.json"
+            rejected_path = Path(tmp) / "manual_rejected.jsonl"
             rejected_project, _ = self._handle_webhook(
                 rejection_payload, rejected_path,
             )
@@ -439,7 +459,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
                 job, final_text,
             )
 
-            manual_path = Path(tmp) / "manual_approved.json"
+            manual_path = Path(tmp) / "manual_approved.jsonl"
             project, _ = self._handle_webhook(payload, manual_path)
 
             self.assertIn(final_text, project.known_words)
@@ -495,7 +515,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
             job = repo.get_job(job_id)
             payload = text_tagger_server.build_webhook_payload(job, raw_text)
 
-            manual_path = Path(tmp) / "manual_approved.json"
+            manual_path = Path(tmp) / "manual_approved.jsonl"
             project, _ = self._handle_webhook(payload, manual_path)
 
             self.assertEqual(

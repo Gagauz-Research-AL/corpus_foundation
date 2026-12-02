@@ -51,11 +51,12 @@ and verified on 2026-12-02; it extends §52 without a schema change. At that poi
 the parent suite passed 233 tests (1 skipped), the text-tagger suite passed 81
 tests, and all Node logic tests passed. §54 (approved-form memory and auto-ranker
 source replacement) is implemented and verified on 2026-12-02; it supersedes §53's
-additive source-tag behaviour. The parent suite now passes 248 tests (1 skipped),
-the text-tagger suite passes 83 tests, and all Node logic tests pass. Remaining
-work is the downstream
-backlog (Sections 20-34 except §31, §33, and §52, and §49-§50). Section 15 records
-the resolved OPEN decisions.
+additive source-tag behaviour. §50 (manual-corpus export as JSONL) is implemented
+and verified on 2026-12-02. The parent suite now passes 250 tests (1 skipped), the
+text-tagger suite passes 83 tests, and all Node logic tests pass. Remaining work is
+the downstream backlog: §20, §24, §27, §29, §30 residual risk, §32, §34, §41
+follow-up, §42 follow-ups, and §49. Section 15 records the resolved OPEN
+decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
 This file is the permanent progress ledger.
@@ -1335,6 +1336,17 @@ After each stage, report:
   ranker-side edited-auto normalization, and text-tagger `original` transport.
   Parent suite: 248 tests OK (1 skipped); text-tagger: 83 tests OK; Node logic
   tests pass. No schema migration, no ETL change, and no commit made.
+- §50 decisions added on 2026-12-02: manual-corpus exports are compact JSONL
+  (`manual_tagged_corpus.jsonl`), one object per line with a trailing newline.
+- §50 architecture correction: ranker-server owns export serialization, content
+  type, and filename. Text-tagger is a pure raw proxy for export and forwards the
+  upstream body and headers unchanged; changing export format/name must not
+  require text-tagger changes.
+- §50 implemented and verified on 2026-12-02: atomic JSONL writer, `.jsonl`
+  default path and filename, raw ranker export response, browser pass-through
+  download, and row-order/empty-payload coverage. Parent suite: 250 tests OK
+  (1 skipped); text-tagger: 83 tests OK; Node logic tests pass. No schema
+  migration, no ETL change, and no commit made.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
 - Parent `text-tagger` gitlink is still at `08e1925` (`AD`) and was not updated;
@@ -2629,7 +2641,8 @@ Decisions:
 - No migration or compatibility shim. Existing derived/ranker/text-tagger data
   must be recreated.
 - Export keeps `<project>/manual_tagged_corpus.json`, returns `entries`, and
-  text-tagger serves the JSON array as an attachment.
+  text-tagger serves the JSON array as an attachment. Superseded by §50:
+  the file/download is now `manual_tagged_corpus.jsonl` served as JSONL.
 
 Implementation:
 - `handlers.py`: setup dispatch is unconditional; `/push` dispatches a batch;
@@ -2698,12 +2711,13 @@ Tests:
 - Existing text-tagger Python and Node suites remain green.
 
 
-## 50. Manual-corpus export as JSONL (bug / future, not implemented)
+## 50. Manual-corpus export as JSONL (implemented)
 
-Status: reported, not implemented.
+Status: implemented and verified on 2026-12-02. Parent suite: 250 tests OK
+(1 skipped); text-tagger: 83 tests OK; Node logic tests pass.
 
-Problem:
-- `manual_tagged_corpus.json` is currently a pretty-printed JSON array.
+Original problem:
+- `manual_tagged_corpus.json` was a pretty-printed JSON array.
 - The export should be proper JSONL: one complete manual-corpus record per line,
   no enclosing array, and a trailing newline after the final record.
 
@@ -2718,21 +2732,45 @@ Expected behavior:
 - Rename the download/file to `manual_tagged_corpus.jsonl` and serve it as
   `application/x-ndjson; charset=utf-8`.
 
-Files likely affected:
-- `ranker_server_files/manual_corpus.py` — JSONL atomic writer/export helper.
-- `ranker_server_files/handlers.py` — export response metadata if needed.
-- `/workspace/text-tagger/server.py`, `static/index.html` — `.jsonl` download
-  filename and `application/x-ndjson` content type.
-- `tests/test_ranker_server_v2.py`, `/workspace/text-tagger/test_server.py` —
-  JSONL assertions.
-- `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
+Implementation:
+- `ranker_server_files/manual_corpus.py`: added `jsonl_line()` and
+  `atomic_write_jsonl()`, and switched `export_with_entries()` to the JSONL
+  writer while preserving flush/`rowid` behavior.
+- `ranker_server_files/project.py`: default export path is now
+  `manual_tagged_corpus.jsonl`.
+- `ranker_server_files/handlers.py`: reads the exported file and returns the raw
+  payload with `Content-Type`, `Content-Disposition` (filename from the export
+  path), and `X-Export-Count`; no JSON envelope or `entries` field remains.
+- `/workspace/text-tagger/server.py`: pure raw proxy for export. It forwards the
+  upstream body, content type, filename, count, and other end-to-end headers
+  unchanged; it no longer serializes, names, or inspects the export.
+- `/workspace/text-tagger/static/index.html`: derives the download name from the
+  upstream `Content-Disposition` header instead of hardcoding a name.
+- `/workspace/text-tagger/static/logic.js`: added
+  `downloadNameFromDisposition()` for the browser download name.
+
+Files:
+- `ranker_server_files/manual_corpus.py`
+- `ranker_server_files/project.py`
+- `ranker_server_files/handlers.py`
+- `/workspace/text-tagger/server.py`
+- `/workspace/text-tagger/static/index.html`
+- `tests/test_ranker_server_v2.py`
+- `tests/test_e2e_alignment.py`
+- `/workspace/text-tagger/test_server.py`
+- `README.md`, `/workspace/text-tagger/README.md`, `GENERAL-PLAN.md`,
+  `HANDOFF.md`
 
 Tests:
 - Export writes one parseable JSON object per non-empty line.
 - No enclosing array and a trailing newline are present.
 - Empty corpus exports as an empty payload.
 - Row order matches SQLite `rowid` order.
-- Browser export returns JSONL with matching record count.
+- Ranker endpoint returns the exact exported file bytes with content type,
+  filename, and count headers.
+- Browser export forwards arbitrary upstream body/name/content type unchanged,
+  so future formats do not require text-tagger changes.
+- Non-JSON upstream errors are wrapped consistently.
 
 
 ## 51. Ranker-aware naive candidates and learned transitions (implemented)

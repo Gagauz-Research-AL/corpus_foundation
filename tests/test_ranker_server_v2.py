@@ -68,10 +68,27 @@ except Exception:
         def test_request_context(self, *args, **kwargs):
             return _FakeRequestContext(flask.request, kwargs.get("json"))
 
+    class _FakeResponse:
+        def __init__(self, body=b"", status=200, headers=None,
+                     content_type=None, **kwargs):
+            self.body = body if isinstance(body, bytes) else str(body).encode()
+            self.status_code = status
+            self.headers = dict(headers or {})
+            if content_type is not None:
+                self.headers["Content-Type"] = content_type
+
+        @property
+        def content_type(self):
+            return self.headers.get("Content-Type")
+
+        def get_data(self, as_text=False):
+            return self.body.decode() if as_text else self.body
+
     def _fake_jsonify(value):
         return value
 
     flask.request = _FakeRequest()
+    flask.Response = _FakeResponse
     flask.jsonify = _fake_jsonify
     flask.Flask = _FakeFlask
     sys.modules["flask"] = flask
@@ -1542,7 +1559,7 @@ class WebhookTagTests(unittest.TestCase):
         self.registry = _FakeRegistry(self.project)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.manual_path = Path(self.tmp.name) / "manual_tagged_corpus.json"
+        self.manual_path = Path(self.tmp.name) / "manual_tagged_corpus.jsonl"
         self.manual_db_path = Path(self.tmp.name) / "manual_corpus.sqlite3"
         self.project.manual_corpus = manual_corpus.ManualCorpusStore(
             self.project, self.manual_db_path, self.manual_path,
@@ -2351,7 +2368,7 @@ class ManualCorpusStoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.path = Path(self.tmp.name) / "manual_tagged_corpus.json"
+        self.path = Path(self.tmp.name) / "manual_tagged_corpus.jsonl"
         self.db_path = Path(self.tmp.name) / "manual_corpus.sqlite3"
         self.project = _FakeProject()
 
@@ -2816,9 +2833,9 @@ class ManualCorpusSQLiteTests(unittest.TestCase):
         self.assertEqual(entries[1]["tags"], [])
         self.assertIsNone(entries[2]["tags"])
 
-    def test_export_writes_json_only_on_demand(self):
+    def test_export_writes_jsonl_only_on_demand(self):
         project = _FakeProject()
-        export_path = Path(self.tmp.name) / "manual_tagged_corpus.json"
+        export_path = Path(self.tmp.name) / "manual_tagged_corpus.jsonl"
         store = manual_corpus.ManualCorpusStore(
             project, self.db_path, export_path, project.tagged_data,
         )
@@ -2831,7 +2848,10 @@ class ManualCorpusSQLiteTests(unittest.TestCase):
 
         self.assertEqual(path, str(export_path))
         self.assertEqual(count, 1)
-        exported = json.loads(export_path.read_text(encoding="utf-8"))
+        text = export_path.read_text(encoding="utf-8")
+        self.assertTrue(text.endswith("\n"))
+        self.assertFalse(text.startswith("["))
+        exported = [json.loads(line) for line in text.splitlines()]
         self.assertEqual(exported, project.tagged_data)
         self.assertNotIn("created_at", exported[0])
         self.assertNotIn("updated_at", exported[0])
@@ -2839,6 +2859,42 @@ class ManualCorpusSQLiteTests(unittest.TestCase):
         path, entries = store.export_with_entries()
         self.assertEqual(path, str(export_path))
         self.assertEqual(entries, project.tagged_data)
+
+    def test_export_preserves_rowid_order(self):
+        project = _FakeProject()
+        export_path = Path(self.tmp.name) / "manual_tagged_corpus.jsonl"
+        store = manual_corpus.ManualCorpusStore(
+            project, self.db_path, export_path, project.tagged_data,
+        )
+        self.addCleanup(store.close)
+
+        store.upsert(_manual_entry(corrected="First.", sentence_index=2))
+        store.upsert(_manual_entry(corrected="Second.", sentence_index=1))
+
+        path, entries = store.export_with_entries()
+
+        self.assertEqual([entry["corrected"] for entry in entries], [
+            "First.",
+            "Second.",
+        ])
+        text = Path(path).read_text(encoding="utf-8")
+        self.assertEqual(
+            [json.loads(line)["corrected"] for line in text.splitlines()],
+            ["First.", "Second."],
+        )
+
+    def test_export_empty_corpus_is_empty_payload(self):
+        project = _FakeProject()
+        export_path = Path(self.tmp.name) / "manual_tagged_corpus.jsonl"
+        store = manual_corpus.ManualCorpusStore(
+            project, self.db_path, export_path, project.tagged_data,
+        )
+        self.addCleanup(store.close)
+
+        path, entries = store.export_with_entries()
+
+        self.assertEqual(entries, [])
+        self.assertEqual(Path(path).read_text(encoding="utf-8"), "")
 
 
 class _LookupRegistry:
@@ -2859,27 +2915,35 @@ class ExportEndpointTests(unittest.TestCase):
         self.project.manual_corpus = manual_corpus.ManualCorpusStore(
             self.project,
             Path(self.tmp.name) / "manual_corpus.sqlite3",
-            Path(self.tmp.name) / "manual_tagged_corpus.json",
+            Path(self.tmp.name) / "manual_tagged_corpus.jsonl",
             self.project.tagged_data,
         )
         self.addCleanup(self.project.manual_corpus.close)
         self.registry = _LookupRegistry(self.project)
 
-    def test_export_returns_project_path_and_count(self):
+    def test_export_returns_raw_jsonl_with_metadata_headers(self):
         self.project.manual_corpus.upsert(_manual_entry(corrected="Export me."))
 
         with mock.patch.object(handlers, "project_registry", self.registry):
-            body, status = handlers.handle_export(1)
+            response = handlers.handle_export(1)
 
-        self.assertEqual(status, 200)
-        self.assertEqual(body["result"], "ok")
-        self.assertEqual(body["project"], "Demo")
-        self.assertEqual(body["count"], 1)
-        self.assertEqual(body["filename"], "manual_tagged_corpus.json")
-        self.assertEqual(body["entries"], [
-            _manual_entry(corrected="Export me."),
-        ])
-        self.assertTrue(Path(body["path"]).exists())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.content_type, "application/x-ndjson; charset=utf-8",
+        )
+        self.assertEqual(
+            response.headers["Content-Disposition"],
+            'attachment; filename="manual_tagged_corpus.jsonl"',
+        )
+        self.assertEqual(response.headers["X-Export-Count"], "1")
+        exported_path = self.project.manual_corpus.export_path
+        self.assertEqual(
+            response.get_data(), exported_path.read_bytes(),
+        )
+        self.assertEqual(
+            [json.loads(line) for line in response.get_data(as_text=True).splitlines()],
+            [_manual_entry(corrected="Export me.")],
+        )
 
     def test_unknown_project_id_returns_404(self):
         with mock.patch.object(handlers, "project_registry", self.registry):

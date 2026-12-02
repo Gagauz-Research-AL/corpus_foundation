@@ -39,7 +39,7 @@ class ProjectState:
         self.base = os.path.join(RANKER_PROJECTS_DIR, name)
         self.config_path = os.path.join(self.base, "config.json")
         self.import_path = os.path.join(self.base, "import.json")
-        self.manual_path = os.path.join(self.base, "manual_tagged_corpus.json")
+        self.manual_path = os.path.join(self.base, "manual_tagged_corpus.jsonl")
         self.manual_db_path = os.path.join(self.base, "manual_corpus.sqlite3")
         self.models_dir = os.path.join(self.base, "models")
         self.dispatch_db_path = os.path.join(self.base, "dispatch.sqlite3")

@@ -247,7 +247,7 @@ This is a **4-stage pipeline**:
 | `ranker_server.py` | Stage 5: Flask ML backend server for Label Studio (port 9090) |
 | `label_studio_golden_corpus_config.txt` | Stage 5: Label Studio labeling interface config (paste into project settings) |
 | `manual_corpus.sqlite3` | Stage 5: canonical SQLite store for manual reviews (approved + rejected) |
-| `manual_tagged_corpus.json` | Stage 5: output-only JSON export of the SQLite manual corpus; legacy CLI tagger is not compatible |
+| `manual_tagged_corpus.jsonl` | Stage 5: output-only JSONL export of the SQLite manual corpus; legacy CLI tagger uses `manual_tagged_corpus.json` and is not compatible |
 | `problems.txt` | Stage 5: sentences that caused scoring errors (auto-generated at runtime) |
 | `Dockerfile.ranker` | Stage 5: Docker build for the ML backend server |
 
@@ -470,11 +470,11 @@ Interactive terminal tool that presents sentences ranked by novelty/perplexity u
 ```bash
 python3 tagger.py
 ```
-- Loads `deromanised_corpus.json` and `manual_tagged_corpus.json`
+- Legacy CLI only: loads `deromanised_corpus.json` and `manual_tagged_corpus.json`
 - Displays each sentence with colorized XML tags (ANSI)
 - **A**ccept / **E**dit / **R**eject / **Q**uit workflow
 - Accepted text is fed back to `SentenceRanker.add_tagged()` for incremental model retraining (morfessor + KenLM)
-- Saves to `manual_tagged_corpus.json`
+- Saves to `manual_tagged_corpus.json`; it is not compatible with the v2 JSONL export
 
 ### Label Studio GUI Pipeline
 
@@ -586,7 +586,7 @@ python3 ranker_server.py
 | `/setup` | POST | Load project and start initial dispatch; dispatch state comes from per-project SQLite |
 | `/webhook` | POST | Persist LS annotations, return 201, then schedule dispatch/training asynchronously |
 | `/push` | POST | Claim and dispatch the configured `batch_size`; initializes project setup from `{"project": ...}` when no LS project ID is configured |
-| `/<int:project_id>/export` | POST | Write and return the project manual corpus export |
+| `/<int:project_id>/export` | POST | Write and return the raw manual corpus export with filename/content-type/count headers |
 | `/predict` | POST | Return prediction scores for a batch of tasks (LS ML backend) |
 | `/debug/<int:project_id>` | GET | Debug endpoint to test LS SDK connectivity and task CRUD |
 
@@ -638,50 +638,16 @@ Container contents:
 ### Shared State
 
 The ranker server stores both approved and rejected reviews in the per-project
-`manual_corpus.sqlite3` database. `manual_tagged_corpus.json` is an output-only
-export produced by `POST /<project_id>/export`; the server never reads it at
+`manual_corpus.sqlite3` database. `manual_tagged_corpus.jsonl` is an output-only
+JSONL export produced by `POST /<project_id>/export`; the server never reads it at
 startup and does not migrate old JSON into SQLite. Records use plain text plus
 explicit `tags` and a `source` block for traceability; there is no legacy
-`before`/`tagged` schema support. The export shape is:
+`before`/`tagged` schema support. The export is one compact JSON object per line,
+with no enclosing array and a trailing newline after the final record:
 
-```json
-[
-  {
-    "original": "vakținasını vermäk ...",
-    "corrected": "vakținasını vermäk ...",
-    "rejected": false,
-    "author": "user",
-    "source": {
-      "file_name": "book.pdf",
-      "relative_path": "2014",
-      "page_nr": 2,
-      "sentence_index": 3,
-      "total_sentences": 12
-    },
-    "tags": [
-      {
-        "left_pos": 0,
-        "right_pos": 11,
-        "type": "romanism",
-        "candidates": [],
-        "original": "vakținasını"
-      }
-    ]
-  },
-  {
-    "original": "Broken sentence.",
-    "corrected": null,
-    "rejected": true,
-    "author": "user",
-    "source": {
-      "file_name": "book.pdf",
-      "relative_path": "2014",
-      "page_nr": 2,
-      "sentence_index": 4,
-      "total_sentences": 12
-    }
-  }
-]
+```jsonl
+{"original":"vakținasını vermäk ...","corrected":"vakținasını vermäk ...","rejected":false,"author":"user","source":{"file_name":"book.pdf","relative_path":"2014","page_nr":2,"sentence_index":3,"total_sentences":12},"tags":[{"left_pos":0,"right_pos":11,"type":"romanism","candidates":[],"original":"vakținasını"}]}
+{"original":"Broken sentence.","corrected":null,"rejected":true,"author":"user","source":{"file_name":"book.pdf","relative_path":"2014","page_nr":2,"sentence_index":4,"total_sentences":12}}
 ```
 
 Records are identified by `(source.file_name, source.relative_path,
@@ -698,7 +664,7 @@ SQLite upsert commits. Buffered development mode commits to memory first,
 acknowledges immediately, and writes only dirty identities on the configured
 tick; shutdown also flushes. A failed buffered write keeps those identities
 pending for retry. Export flushes pending writes first, reads rows in insertion
-order, and atomically writes `manual_tagged_corpus.json`.
+order, and atomically writes `manual_tagged_corpus.jsonl`.
 An approved record whose identity has no matching `import.json` sentence is a
 hard anomaly: the server logs it, rejects the upsert with HTTP 400, and fails
 project load or training until the data is corrected. Rejected records may refer
@@ -712,7 +678,7 @@ reject→approve transitions stay consistent. Bootstrap training uses
 approved text for both tokenizers and both LMs.
 
 The SQLite row stores internal `created_at` and `updated_at` timestamps for
-debugging; neither is included in the JSON export. The legacy CLI `tagger.py`
+debugging; neither is included in the JSONL export. The legacy CLI `tagger.py`
 still writes the old `before`/`tagged` JSON shape. Those records are ignored by
 the ranker server; the CLI is no longer interoperable.
 

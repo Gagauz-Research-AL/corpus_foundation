@@ -147,6 +147,35 @@ def atomic_write_json(path, data):
             logger.warning("Could not remove temporary manual corpus file %s", temp_path)
 
 
+def jsonl_line(entry):
+    return json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def atomic_write_jsonl(path, entries):
+    """Persist one compact JSON object per line, atomically."""
+    path = os.fspath(path)
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(
+        prefix=f".{os.path.basename(path)}.", suffix=".tmp", dir=directory,
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            for entry in entries:
+                handle.write(jsonl_line(entry))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+        _fsync_directory(directory)
+    finally:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("Could not remove temporary manual corpus file %s", temp_path)
+
+
 def _fsync_directory(directory):
     try:
         dir_fd = os.open(directory, os.O_RDONLY)
@@ -449,7 +478,7 @@ class ManualCorpusStore:
             if self._closed:
                 raise RuntimeError("manual corpus store is closed")
             entries = self._repository.load_all()
-            atomic_write_json(self.export_path, entries)
+            atomic_write_jsonl(self.export_path, entries)
             return os.fspath(self.export_path), entries
 
     def export_json(self):
