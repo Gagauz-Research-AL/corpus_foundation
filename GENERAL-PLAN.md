@@ -7,7 +7,7 @@ without the original conversation. Read it fully before touching code.
 
 Status: core Stages 1-5 are implemented and the corpus artifacts have been
 regenerated (155 files, 44,348 exported tasks, 0 inline XML tags). The full test
-suite passes (223 tests; the strict lorem integration test is skipped in the
+suite passes (248 tests; the strict lorem integration test is skipped in the
 default environment and passes with the experiment venv). `relative_path` is a
 directory-only prefix implemented in Stages 1-2 and passed through Stage 5 into
 ranker task data. Stage 2 is byte-for-byte idempotent across
@@ -43,9 +43,19 @@ store with on-demand JSON export) is implemented and verified on 2026-12-01.
 §48 (startup batch, batch `/push`, directory-prefix `relative_path`, browser
 export download) is implemented and verified on 2026-12-01.
 §51 (ranker-aware candidate enrichment and learned transitions) is implemented
-and verified on 2026-12-02. Remaining work is the downstream backlog (Sections
-20-34 except §31 and §33, and §49-§50). Section 15 records the resolved OPEN
-decisions.
+and verified on 2026-12-02. §52 (known-word auto-resolution and validated proper
+names) is implemented and verified on 2026-12-02; it supersedes the
+transition-bank mechanics from §51 while preserving naive candidate generation.
+§53 (validated proper terms and text-tagger ranker-tag visibility) is implemented
+and verified on 2026-12-02; it extends §52 without a schema change. At that point
+the parent suite passed 233 tests (1 skipped), the text-tagger suite passed 81
+tests, and all Node logic tests passed. §54 (approved-form memory and auto-ranker
+source replacement) is implemented and verified on 2026-12-02; it supersedes §53's
+additive source-tag behaviour. The parent suite now passes 248 tests (1 skipped),
+the text-tagger suite passes 83 tests, and all Node logic tests pass. Remaining
+work is the downstream
+backlog (Sections 20-34 except §31, §33, and §52, and §49-§50). Section 15 records
+the resolved OPEN decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
 This file is the permanent progress ledger.
@@ -1116,6 +1126,8 @@ Stage 5:
 ## 16. Do-not-do list
 
 - Do not modify `/workspace/text-tagger`.
+- Do not add tag-type conversion logic to text-tagger. Text-tagger may edit spans
+  and manual tags, but ranker-server owns all auto-tag normalization.
 - Do not modify `tagger.py`, `tagger_files/*`, `ranker_server*`.
 - Do not add shared modules (`utils_v2.py`, `corpus_meta_v2.py`, etc.).
 - Do not reformat unrelated code.
@@ -1273,6 +1285,19 @@ After each stage, report:
   all tags from text-tagger; use a separate `tag_transitions.sqlite3`; ambiguous
   transitions keep the original and offer all targets; auto-rejections are
   plain-text logged in `rejects.log` and do not affect the bank.
+- §52 decisions added on 2026-12-02: replace transition-bank dispatch with
+  whole-known-word candidate resolution; preserve naive candidate generation;
+  rewrite only when exactly one eligible candidate is known; ambiguous/zero
+  matches stay as suggestions. Remove the transition bank and its `rejects.log`
+  side channel. Add exact-case validated proper names in a per-project
+  `validated_proper_names.sqlite3`, tag them `proper-name-validated`, suppress
+  their candidates, and use a softer informational text-tagger color. Validation
+  starts with new approvals only: no backfill and no migration.
+- §52 implemented and verified on 2026-12-02: transition bank and `rejects.log`
+  removed; dispatch now rewrites only when exactly one eligible candidate is in
+  `known_words`, combined groups require the complete combined candidate, and
+  validated proper names are persisted/reloaded in exact case. Parent suite: 230
+  tests OK, 1 skipped; text-tagger: 80 tests OK; Node logic tests pass.
 - Text-tagger approval follow-up implemented on 2026-12-02: approvals persist
   `corrected_text` locally while keeping original `raw_text`; display and tag
   normalization prefer `corrected_text`, fixing reopened-tag offset drift after
@@ -1282,6 +1307,34 @@ After each stage, report:
   `BACKLOG_FILE=/data/backlog.json` with a `/data` volume; `RUN.bat` mounts the
   named `text-tagger-data` volume; docs warn that `docker compose down -v` deletes
   stored data; startup logs the resolved backlog path.
+- §53 decisions added on 2026-12-02: persist `proper-term` in the existing
+  exact-case `validated_proper_names` table with no schema change; the incoming
+  type selects `proper-term-validated`; use the same hyphen/deromanise
+  eligibility rule. Keep original action tags and add auto-ranker tags instead of
+  replacing them. Give auto tags top text-tagger priority, suppress pending
+  counts for action tags fully covered by an auto tag, and show all exact-span
+  tags as color-dotted Segment labels.
+- §53 implemented and verified on 2026-12-02: proper-term approval/validation,
+  retained source plus additive auto-ranker tags, text-tagger covered-count
+  suppression and multi-label Segment panel. Parent suite: 233 tests OK, 1
+  skipped; text-tagger: 81 tests OK; Node logic tests pass. No schema migration
+  and no commit made.
+- §54 decisions added on 2026-12-02: standardize on the `auto-ranker` suffix and
+  add `hyphenised-auto-ranker`; build an in-memory approved-form memory from
+  approved manual-corpus tags without a schema change; conflicts feed approved
+  forms as candidates; every auto-ranker resolution replaces the whole source
+  action group; unedited auto tags remain in the manual corpus while edited auto
+  tags become their manual counterparts before storage. No ETL changes.
+- §54 architecture correction: text-tagger must not convert tag types. It keeps
+  only span/manual-tag editing and transports each tag's `original` span;
+  ranker-server detects edited auto tags and normalizes them on manual-corpus
+  write. Text-tagger's own backlog may retain the auto tag after approval.
+- §54 implemented and verified on 2026-12-02: `project.approved_forms` rebuilt
+  from manual-corpus tags, approved-form dispatch with conflict candidates,
+  whole-source-group replacement by auto tags, new `hyphenised-auto-ranker`,
+  ranker-side edited-auto normalization, and text-tagger `original` transport.
+  Parent suite: 248 tests OK (1 skipped); text-tagger: 83 tests OK; Node logic
+  tests pass. No schema migration, no ETL change, and no commit made.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
 - Parent `text-tagger` gitlink is still at `08e1925` (`AD`) and was not updated;
@@ -1541,6 +1594,9 @@ Planning decisions:
   candidates.
 - Auto-rejections are logged only and do not alter bank behaviour.
 - Full design, storage, and test requirements are in §51.
+- §52 supersedes the transition-bank mechanics: known-word candidate resolution
+  replaces exact source/kind lookups, and validated proper names get their own
+  exact-case store.
 
 ## 29 Ranker-server, worth to try and introduce a new tag, purely for user/operator informativity
 - Let's think about adding a new kind of tag, to emphasize new words or words with high perplexity.
@@ -2681,8 +2737,12 @@ Tests:
 
 ## 51. Ranker-aware naive candidates and learned transitions (implemented)
 
-Status: Phase 1 and Phase 2 implemented and verified on 2026-12-02.
-`HANDOFF.md` holds the execution brief.
+Status: Phase 1 and Phase 2 implemented and verified on 2026-12-02. The
+transition-bank dispatch/learning mechanics were replaced by §52; the
+canonical-tag contract, Phase 1 candidate generation, and `source_word`
+transport remain. §53 extends §52 with validated proper terms and retained
+auto-ranker provenance. Historical Phase 2 details below describe the superseded
+bank.
 
 Goal:
 - Add naive deromanisation/dehyphenation candidates at dispatch even when the
@@ -2839,3 +2899,556 @@ Text-tagger (Phase 2):
 python3 -m unittest discover -v
 node static/logic.test.js
 ```
+
+
+## 52. Known-word auto-resolution and validated proper names (implemented)
+
+Status: implemented and verified on 2026-12-02. Supersedes the transition-bank
+mechanics from §51 while preserving canonical tag validation, naive candidate
+generation, and `source_word` transport. Extended by §53: proper terms use the
+same validated bank, auto-ranker tags are additive rather than replacements, and
+text-tagger exposes the resulting overlapping tags without counting covered
+action tags as pending.
+
+Goal:
+- Replace exact transition-bank matching with matching against the project's
+  whole approved known-word bank.
+- Preserve the existing naive deromanisation/dehyphenation candidate generation.
+- Auto-replace only when exactly one eligible candidate is already known.
+- Persist exact-case validated proper names so hyphenated/romanism names approved
+  by a human are not offered transformation candidates again.
+- Start fresh: no migration, backfill, or historical reconciliation.
+
+### Known-word authority
+
+- `project.known_words` remains the whole-word bank. It is rebuilt from all
+  approved manual-corpus `corrected` text via `rebuild_manual_caches()`.
+- Matching is case-insensitive by comparing `candidate.lower()` with
+  `known_words`; the replacement uses the candidate's transformed casing.
+- Re-approval/rejection automatically refreshes `known_words`; no separate
+  invalidation mechanism is needed for ordinary words.
+
+### Dispatch resolution
+
+Keep the existing `enrich_tags()` output as the candidate source. Then:
+
+1. Validate import task data, add `source_word`, and run proper-name validation
+   (below) before candidate enrichment.
+2. Run the existing naive candidate enrichment on copies.
+3. Group action tags (`romanism`, `hyphenised`, `hyphenated-multi-variant`) by
+   exact span.
+4. For each group, consider only candidates that represent the group's complete
+   kind set:
+   - `{romanism}` -> deromanised candidate.
+   - `{hyphenised}` or `{hyphenated-multi-variant}` -> dehyphenated candidate.
+   - romanism + hyphen kind -> combined deromanised+dehyphenated candidate.
+5. Check those eligible candidates against `known_words`.
+6. Exactly one eligible candidate is known:
+   - rewrite the span;
+   - update all tag offsets right-to-left;
+   - overwrite task `raw_text` with the rewritten sentence;
+   - set `autocorrected_by_ranker: true`;
+   - §53 retained the group's action tags and added auto tags; §54 now removes
+     the whole source group and replaces it with `deromanised-auto-ranker`
+     and/or `hyphenised-auto-ranker` / `dehyphenised-auto-ranker`;
+   - keep/preserve `source_word`.
+7. Zero or multiple eligible known candidates:
+   - do not rewrite;
+   - leave the original word;
+   - keep all generated candidates as suggestions.
+8. Continue with Phase 1 candidate suggestions for all unresolved groups.
+
+Combined action tags produce both auto-ranker tags on the same span. Do not
+partially apply only one component of a combined group.
+
+### Remove transition bank
+
+- Delete `TagTransitionBank`, `tag_transitions.sqlite3`, exact
+  `(kind_set, source_word)` lookup, approval learning, re-approval replacement,
+  and reject/unapprove transition deletion.
+- Remove `rejects.log` and auto-rejection logging; that side channel depended on
+  transition-bank target lookup. Auto-ranker tags remain informational only.
+- Remove `learnable_transitions`, `kinds_key`, transition-bank tests/e2e, and
+  docs that describe the old bank.
+- Keep `group_action_tags()`, `auto_tag_types_for_kinds()`, `source_word`
+  transport, auto-ranker tag types, and naive candidate helpers.
+
+### Validated proper names
+
+§53 extends this bank to `proper-term` / `proper-term-validated`; the storage
+schema and identity/deletion rules are unchanged.
+
+Storage:
+- Add per-project `validated_proper_names.sqlite3`, separate from manual corpus.
+- Table `validated_proper_names`:
+  - identity: `file_name`, `relative_path`, `page_nr`, `sentence_index`
+  - exact-case `name`
+  - `author`, `created_at`, `updated_at`
+  - primary key: identity + `name`
+  - lookup index on `name`
+- Use WAL, `synchronous=NORMAL`, and a busy timeout.
+- `ProjectState` owns `validated_proper_names_path`, the bank object, and an
+  exact-case in-memory set `project.validated_proper_names`.
+- Load the cache from SQLite at project startup.
+
+Learning:
+- On approval, inspect tags of type `proper-name` or `proper-name-validated`.
+- Extract each span from the approved `corrected_text`.
+- Persist only names that need protection:
+  - contains `-`, or
+  - `deromanise(name) != name`.
+- Replace all rows for that sentence identity with the current set, then refresh
+  the in-memory set.
+- Re-approval that removes a name deletes it.
+- Rejection/unapproval deletes all validated names for that identity.
+- No historical backfill. The table starts empty on fresh data; only approvals
+  after deployment populate it.
+
+Dispatch:
+- Before naive candidate enrichment, for each `proper-name` or `proper-term`
+  tag (§53):
+  - exact-case span match in `validated_proper_names`:
+    - change type to the matching `proper-name-validated` or
+      `proper-term-validated` (§53);
+    - clear candidates;
+    - skip naive candidate generation for that tag;
+    - leave text unchanged.
+  - no match: keep the source type and generate candidates as today.
+- Exact-case matching only.
+- Only the matching proper tag is suppressed; overlapping action tags keep their
+  existing behavior.
+- Validated proper tags are informational, never action-required, and are
+  excluded from known-word auto-resolution.
+
+Text-tagger:
+- Add `proper-name-validated` to `tag_color_config.json` and fallback defaults.
+- Use a softer informational color than `proper-name`, e.g. `#8fbf9f`.
+- Do not add it to `action_required`.
+- §53 adds `proper-term-validated` (`#7fb1e3`), moves auto-ranker tags to the
+  top of the priority list, and adds multi-label/covered-count handling.
+
+### Files likely affected
+
+Parent:
+- `ranker_server_files/tag_candidates.py` — keep candidate helpers/action grouping;
+  remove transition-bank and auto-rejection code.
+- `ranker_server_files/proper_name_bank.py` — new validated-name SQLite store.
+- `ranker_server_files/project.py` — remove transition bank; add validated-name
+  bank path/cache/init.
+- `ranker_server_files/dispatch.py` — known-word auto-resolution; proper-name
+  validation before enrichment; remove transition lookup.
+- `ranker_server_files/handlers.py` — remove transition learning/deletion and
+  reject logging; add validated-name learning/deletion.
+- `tests/test_ranker_server_v2.py` — known-word resolution, proper-name table,
+  reapproval deletion, cache reload, remove transition tests.
+- `tests/test_e2e_alignment.py` — approval → known-word auto-rewrite; remove
+  transition-bank/reject-log expectations.
+- `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
+
+Text-tagger:
+- `tag_color_config.json` — add `proper-name-validated`.
+- `server.py` — add fallback color entry.
+- `test_server.py` — expected color list.
+- `README.md` — document the new informational tag.
+
+### Tests
+
+Known-word resolution:
+- Candidate in `known_words` rewrites and emits the matching auto tag(s).
+- Candidate not in `known_words` remains a suggestion and text is unchanged.
+- Multiple known candidates leave text unchanged and keep suggestions.
+- Case-insensitive lookup preserves candidate casing.
+- Combined tag group with combined known candidate emits both auto tags.
+- Combined group with only a component known does not partially rewrite.
+- Replacements update later tag offsets right-to-left.
+- Source import task tags are not mutated.
+
+Validated proper names:
+- Approval of a hyphenated proper name persists it.
+- Approval of a romanism proper name persists it.
+- Next dispatch emits `proper-name-validated` with no candidates.
+- Exact-case mismatch does not validate.
+- Re-approval without the name removes it from cache and DB.
+- Rejection/unapproval removes the identity's validated names.
+- Restart reloads the cache from SQLite.
+- Non-validated proper names still receive candidates.
+
+Removal:
+- Transition-bank tests and `rejects.log` tests are removed.
+- No references remain to `tag_transitions.sqlite3`, `TagTransitionBank`,
+  `learnable_transitions`, or exact kind-set transition lookup.
+
+### Verification
+
+Parent:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+Text-tagger:
+
+```bash
+python3 -m unittest discover -v
+node static/logic.test.js
+```
+
+### Implementation order
+
+1. Remove transition bank/reject-log code and update tests.
+2. Add known-word auto-resolution in dispatch.
+3. Add `proper_name_bank.py`, project wiring, approval learning, and deletion.
+4. Add proper-name validation to dispatch.
+5. Add text-tagger color/config/docs/tests.
+6. Update docs and run full verification.
+
+### Known consequences
+
+- Existing approved proper names are not valid until re-approved after this
+  feature; the user intends to start with fresh data.
+- Auto-rejection logging is removed with the transition bank.
+- `known_words` only contains words from approved corrections; unapproved
+  candidates never trigger auto-replacement.
+- Exact-case proper-name matching means different casing is not considered a
+  validated name.
+- A candidate must be eligible for the whole action-tag group; partial combined
+  rewrites are intentionally not performed.
+
+
+## 53. Validated proper terms and ranker-tag visibility (implemented)
+
+Status: implemented and verified on 2026-12-02. Extends §52 without changing the
+validated-name schema and supersedes the §52 replacement behavior for auto-ranker
+tags. §54 later superseded the additive source-tag behaviour described below.
+
+Goal:
+- Persist approved `proper-term` spans in the same exact-case validated-name bank
+  as proper names.
+- Keep the original ranker action tags alongside auto-ranker tags so reviewers
+  can see what the ranker corrected from.
+- Make text-tagger show every tag on a span and stop counting auto-resolved
+  action tags as pending work.
+
+### Decisions
+
+- No schema change or migration: `proper-name` and `proper-term` share
+  `validated_proper_names.sqlite3` / `validated_proper_names`.
+- The incoming tag type selects the validated type:
+  - `proper-name` -> `proper-name-validated`
+  - `proper-term` -> `proper-term-validated`
+- `proper-term` uses the same eligibility rule as `proper-name`: the approved
+  name contains `-`, or `deromanise(name) != name`.
+- Auto-ranker tags are additive. The rewritten group keeps its original action
+  tags and gains `deromanised-auto-ranker` and/or
+  `dehyphenised-auto-ranker` on the same span. §54 changed this to whole-group
+  source replacement.
+- Auto-ranker tags take display priority; retained source tags remain visible as
+  stacked underlines.
+- An action tag fully covered by an auto-ranker tag remains stored and sent to
+  the ranker but does not count as pending in text-tagger.
+- The Segment panel lists all tags on the selected exact span, sorted by config
+  priority, each with its own color dot.
+
+### Parent dispatch
+
+- `_VALIDATABLE_INFO_TAG_TYPES` covers `proper-name` and `proper-term`.
+- `_validated_proper_name_tags()` is type-generic: it looks up the exact-case
+  span and emits `f"{tag_type}-validated"` with cleared candidates.
+- Approval learning inspects `proper-name`, `proper-name-validated`,
+  `proper-term`, and `proper-term-validated` tags. Rejection, unapproval, and
+  re-approval replacement behavior is unchanged from §52.
+- `_apply_known_word_rewrites()` still rewrites a group only when exactly one
+  eligible candidate is known and still shifts all tag offsets right-to-left.
+  It now appends the auto tag(s) once per rewritten group and retains the
+  source action tags and their candidates. §54 changed this to remove the whole
+  source group and replace it with auto tags.
+
+### Text-tagger
+
+- `AUTO_RANKER_TAG_TYPES` is shared by backend pending-count logic and browser
+  logic: `deromanised-auto-ranker`, `dehyphenised-auto-ranker`,
+  `hyphenised-auto-ranker`.
+- `tags_action_count()` and `actionTagCount()` ignore action tags whose span is
+  fully covered by an auto-ranker tag.
+- `spanTags()` returns all exact-same-span tags in priority order; the Segment
+  panel renders those as labels instead of only the selected tag.
+- `tag_color_config.json` order is now:
+  `deromanised-auto-ranker`, `dehyphenised-auto-ranker`, `romanism`,
+  `hyphenised`, `hyphenated-multi-variant`, `hyphenised-reduplication`,
+  `proper-name`, `proper-name-validated`, `proper-term`,
+  `proper-term-validated`, `url`, `email`, `phone`, `dehyphenised-auto`.
+- `proper-term-validated` uses `#7fb1e3`. Auto-ranker tags are informational and
+  remain out of `action_required`.
+
+### Files changed
+
+Parent:
+- `ranker_server_files/dispatch.py` — proper-term validation, retained source
+  tags, additive auto tags.
+- `ranker_server_files/handlers.py` — proper-term approval learning.
+- `tests/test_ranker_server_v2.py` — retained-tag and proper-term tests.
+- `tests/test_e2e_alignment.py` — retained source plus auto tag expectation.
+- `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
+
+Text-tagger:
+- `backlog.py` — covered action-tag suppression.
+- `static/logic.js` — `spanTags`, `actionTagCount` suppression, exports.
+- `static/index.html` — multi-label Segment panel.
+- `tag_color_config.json`, `server.py` — priority order and
+  `proper-term-validated` color.
+- `test_backlog.py`, `test_server.py`, `static/logic.test.js` — coverage.
+- `README.md` — behavior and config docs.
+
+### Tests
+
+Parent:
+- Approval of hyphenated `proper-term` persists it.
+- Approval of `proper-term-validated` persists it.
+- Next dispatch emits `proper-term-validated` with cleared candidates.
+- Known-word rewrite retains the source action tag(s) and adds the matching auto
+  tag(s) at the shifted span.
+- Multiple rewrites retain and shift all source tags correctly.
+
+Text-tagger:
+- Backend and browser pending counts suppress action tags covered by auto tags.
+- Uncovered action tags still count.
+- `spanTags()` returns all and only exact-same-span tags in priority order.
+- Config order starts with auto-ranker tags and includes
+  `proper-term-validated`.
+
+### Verification
+
+Parent:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+Text-tagger:
+
+```bash
+python3 -m unittest discover -v
+node static/logic.test.js
+```
+
+Results: parent 233 tests OK (1 skipped), text-tagger 81 tests OK, Node logic
+tests pass.
+
+### Known consequences
+
+- Existing `proper-term` approvals are not backfilled; only approvals after this
+  change populate the validated bank.
+- Existing projects keep the same validated-name table; no migration occurs.
+- Source action tags and auto tags coexist in stored tags and in the approval
+  payload. Auto tags remain informational and are excluded from action-required
+  counts.
+- Pending suppression applies to any configured action tag fully covered by an
+  auto-ranker span, not only to the same source group.
+- The Segment panel labels exact-same-span tags only; partially overlapping tags
+  remain visible as underlines but are not listed in that label row.
+- Display priority for identical spans comes from config order; non-identical
+  overlaps keep the existing longest-span-first behavior.
+- §54 supersedes the source/auto coexistence described here: auto-ranker
+  resolutions remove the whole source action group, and ranker-server converts
+  edited auto tags back to manual counterparts before storage.
+
+
+## 54. Approved-form memory and auto-ranker source replacement (implemented)
+
+Status: implemented and verified on 2026-12-02. Extends §53. Parent suite: 248
+tests OK (1 skipped); text-tagger: 83 tests OK; Node logic tests pass. No schema
+migration, no ETL change, and no commit made.
+
+Goal:
+- Learn a project-wide source-word -> approved-form mapping from approved manual
+  corpus tags.
+- Apply the approved form to future hyphenated occurrences, even when the
+  approved form keeps the hyphen.
+- Let `-validated` proper tags feed that memory without removing the existing
+  validated-name bank.
+- Replace source action tags when a ranker auto tag is emitted, instead of
+  retaining both source and auto tags.
+- Ranker-server converts edited auto tags back to manual tags before storing them
+  in the manual corpus; text-tagger only transports them unchanged.
+
+### Scope boundary
+
+No ETL changes. `dehyphenise_v2.py`, `labelstudio_export_v2.py`, `import.json`,
+and the existing ETL `dehyphenised-auto` tag remain untouched. The new behaviour
+is entirely between ranker dispatch and text-tagger approval/storage.
+
+### Naming
+
+The existing suffix is `auto-ranker`:
+
+- `deromanised-auto-ranker`
+- `dehyphenised-auto-ranker`
+- new: `hyphenised-auto-ranker`
+
+Do not use the alternative `ranker-auto` suffix.
+
+### Approved-form memory
+
+Add `project.approved_forms`, rebuilt in `rebuild_manual_caches()` from approved
+manual-corpus tags. No schema change or migration.
+
+- Key: approved tag `source_word.lower()`.
+- Value: set of approved corrected spans.
+- Rebuild on startup, approval, re-approval, and rejection.
+- Feed it from approved:
+  - `hyphenised`
+  - `hyphenated-multi-variant`
+  - `proper-name` / `proper-term` when the approved span contains `-` or
+    deromanise changes it
+  - `proper-name-validated` / `proper-term-validated`
+  - relevant unedited `*-auto-ranker` tags
+- If a tag has no `source_word`, use the corrected span as both the key and the
+  target. This only matches future occurrences of the approved spelling; it
+  cannot recover an older source spelling.
+- If one source has multiple approved target forms, treat it as a conflict.
+
+### Dispatch resolution
+
+For action groups containing a hyphen kind, consult `approved_forms` before the
+existing `known_words` candidate fallback.
+
+Exactly one approved target:
+- rewrite the span to the approved target;
+- if the target equals the source, leave the text unchanged;
+- remove the whole source action group;
+- add auto tags derived from the group kinds and target shape:
+  - romanism kind -> `deromanised-auto-ranker`;
+  - hyphen kind and target still contains `-` ->
+    `hyphenised-auto-ranker`;
+  - hyphen kind and target has no `-` -> `dehyphenised-auto-ranker`;
+- keep `source_word` and carry useful candidates on the auto tag;
+- set `autocorrected_by_ranker: true` only when the text actually changes.
+
+Multiple approved targets:
+- do not auto-resolve;
+- keep the source action group;
+- add all distinct approved targets as candidates, deduplicated and before the
+  existing naive candidates;
+- do not add an auto tag and do not fall back to `known_words` for that group.
+
+No approved target:
+- use the existing known-word candidate resolution.
+
+The existing known-word resolution also changes: every auto-ranker resolution
+replaces the whole source action group, including combined romanism+hyphen
+groups. This supersedes the additive source-tag behaviour from §53.
+
+### Ranker-server normalization and text-tagger transport
+
+- Text-tagger never converts tag types. It retains only span editing, manual tag
+  add/edit/drop, tag display, pending-count suppression, and tag transport.
+- Text-tagger forwards each tag's current span plus its `original` displayed span.
+  `original` is review metadata, not a canonical tag field, and is used only by
+  ranker-server to detect operator edits.
+- Ranker-server is the sole owner of semantic tag conversion. On manual-corpus
+  write it detects an edited auto tag by comparing the current corrected span
+  with `original`, then applies the explicit allowlist:
+  - `hyphenised-auto-ranker` -> `hyphenised`
+  - `dehyphenised-auto-ranker` -> `hyphenised`
+  - `deromanised-auto-ranker` -> `romanism`
+  - combined auto tags -> both manual tags.
+- Conversion preserves `source_word`, candidates, and the current corrected span;
+  `original` is removed before storage.
+- Unedited auto tags remain auto tags and feed approved-form memory.
+- Text-tagger's own backlog may still show the auto tag after approval; only the
+  ranker manual corpus is normalized.
+- Add `hyphenised-auto-ranker` to `AUTO_RANKER_TAG_TYPES` in `backlog.py` and
+  `static/logic.js` for display/pending counts.
+- Add it to `tag_color_config.json` and `server.py` defaults with a distinct
+  informational color, `#0d9488`; keep it out of `action_required`.
+- Keep covered pending-count suppression for legacy items that still contain both
+  source and auto tags.
+
+### Validated proper tags
+
+Keep the validated-name bank. It is not redundant:
+
+- the validated bank handles exact-case proper-tag suppression and per-identity
+  persistence;
+- approved-form memory applies source-word mappings to future hyphenated groups.
+
+Validated tags feed the approved-form memory, but the mechanisms stay separate.
+
+### Files
+
+Parent:
+- `ranker_server_files/manual_corpus.py` — build approved-form memory and
+  normalize edited auto tags on manual-corpus writes.
+- `ranker_server_files/project.py` — add `approved_forms`.
+- `ranker_server_files/dispatch.py` — approved-form resolution, conflict
+  candidates, whole-group source removal.
+- `ranker_server_files/tag_candidates.py` — new auto tag constant/helper if
+  needed.
+- `tests/test_ranker_server_v2.py`, `tests/test_e2e_alignment.py` — coverage.
+- `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
+
+Text-tagger:
+- `backlog.py`, `static/logic.js` — new auto tag set and `original` transport.
+- `static/index.html` — send spans and `original`; no tag-type conversion.
+- `tag_color_config.json`, `server.py` — color/config.
+- `test_backlog.py`, `test_server.py`, `static/logic.test.js`, `README.md` —
+  tests/docs.
+
+### Tests
+
+Parent:
+- Approved hyphenated form unchanged -> future occurrence gets
+  `hyphenised-auto-ranker`, source tag removed, text unchanged, no
+  `autocorrected_by_ranker`.
+- Approved dehyphenated form -> future rewrite with
+  `dehyphenised-auto-ranker`, source tag removed.
+- Combined group -> whole source group removed and correct auto tags added.
+- Conflict -> approved forms become candidates; no auto tag.
+- Case-insensitive source matching preserves approved target casing.
+- Reapproval/rejection updates or removes the memory.
+- Validated proper tags feed the memory.
+- Existing known-word auto resolutions remove source action tags.
+
+Text-tagger:
+- Edited auto tag is converted by ranker-server before manual-corpus storage.
+- Text-tagger transports the edited auto tag unchanged and preserves `original`.
+- Unedited auto tag remains stored.
+- `hyphenised-auto-ranker` suppresses covered pending counts.
+- Config/color order includes `hyphenised-auto-ranker`.
+
+### Verification
+
+Parent:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+Text-tagger:
+
+```bash
+python3 -m unittest discover -v
+node static/logic.test.js
+```
+
+### Implementation order
+
+1. Add approved-form memory and tests.
+2. Apply approved forms and conflict candidates in dispatch.
+3. Replace source action groups for all auto-ranker resolutions.
+4. Add text-tagger auto tag/config support and `original` transport; normalize
+   edited auto tags in ranker-server.
+5. Update docs and run full verification.
+
+### Known consequences
+
+- Approved forms are rebuilt from the manual corpus; there is no new database and
+  no migration.
+- Conflicts keep the operator in control by offering all approved forms as
+  candidates.
+- Unedited auto tags remain approved records; edited auto tags are stored as
+  manual tags in the ranker manual corpus. Text-tagger's own backlog is not
+  rewritten after approval.
+- Auto tags replace source action tags, so pending counts no longer rely on
+  covered suppression for newly dispatched items.
+- Existing ETL `dehyphenised-auto` remains a separate Stage 3 informational tag.

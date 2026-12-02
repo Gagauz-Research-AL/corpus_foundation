@@ -98,6 +98,7 @@ from ranker_server_files import (
     handlers,
     manual_corpus,
     project,
+    proper_name_bank,
     tag_candidates,
 )
 from tagger_files.scorer import novelty_fallback_score
@@ -380,6 +381,39 @@ class LoadOrCreateTests(unittest.TestCase):
         self.assertIn("ana", loaded.known_words)
         self.assertNotIn("legacy", loaded.known_words)
         self.assertEqual(loaded.ranker._tagged_texts, ["Ana Sözü bir."])
+
+    def test_loads_validated_proper_names_cache_from_sqlite(self):
+        tasks = [{"data": {
+            "raw_text": "Gagauz-Eli.",
+            **_sentence("book.pdf", "nested/book.pdf", 2, 1),
+        }}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+            )
+            bank = proper_name_bank.ValidatedProperNameBank(
+                project_dir / "validated_proper_names.sqlite3",
+            )
+            bank.initialize()
+            bank.replace_for_identity(
+                _sentence("book.pdf", "nested/book.pdf", 2, 1),
+                {"Gagauz-Eli"},
+                "annotator",
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp):
+                with mock.patch.object(project, "SentenceRanker", _FakeRanker):
+                    loaded = project.ProjectRegistry().load_or_create("Demo")
+                    self.addCleanup(loaded.manual_corpus.close)
+
+        self.assertEqual(
+            loaded.validated_proper_names_path,
+            str(project_dir / "validated_proper_names.sqlite3"),
+        )
+        self.assertEqual(loaded.validated_proper_names, {"Gagauz-Eli"})
 
     def test_load_uses_latest_sqlite_upsert_for_duplicate_keys(self):
         tasks = [{"data": {
@@ -741,50 +775,6 @@ class TagCandidateTests(unittest.TestCase):
         self.assertEqual(enriched[1]["candidates"], ["Ședința"])
         self.assertNotIn("Şedinţa", enriched[0]["candidates"])
 
-    def test_learnable_transitions_groups_kinds_and_skips_auto_and_noop(self):
-        text = "Şedinţa"
-        tags = [
-            {
-                "left_pos": 0,
-                "right_pos": 7,
-                "type": "hyphenised",
-                "candidates": [],
-                "source_word": "Ședin-ța",
-            },
-            {
-                "left_pos": 0,
-                "right_pos": 7,
-                "type": "romanism",
-                "candidates": [],
-                "source_word": "Ședin-ța",
-            },
-            {
-                "left_pos": 0,
-                "right_pos": 7,
-                "type": "dehyphenised-auto-ranker",
-                "candidates": [],
-                "source_word": "Ședin-ța",
-            },
-        ]
-
-        records = tag_candidates.learnable_transitions(text, tags)
-
-        self.assertEqual(records, [{
-            "kinds": ("hyphenised", "romanism"),
-            "source_word": "Ședin-ța",
-            "target_word": "Şedinţa",
-        }])
-        self.assertEqual(
-            tag_candidates.learnable_transitions("Şedinţa", [{
-                "left_pos": 0,
-                "right_pos": 7,
-                "type": "romanism",
-                "candidates": [],
-                "source_word": "Şedinţa",
-            }]),
-            [],
-        )
-
     def test_validation_rejects_malformed_tags(self):
         cases = (
             ("non-object", ["not-a-tag"]),
@@ -839,12 +829,12 @@ class TagCandidateTests(unittest.TestCase):
                 )
 
 
-class TagTransitionBankTests(unittest.TestCase):
+class ValidatedProperNameBankTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.path = Path(self.tmp.name) / "tag_transitions.sqlite3"
-        self.bank = tag_candidates.TagTransitionBank(self.path)
+        self.path = Path(self.tmp.name) / "validated_proper_names.sqlite3"
+        self.bank = proper_name_bank.ValidatedProperNameBank(self.path)
         self.bank.initialize()
 
     def _identity(self, sentence_index):
@@ -855,95 +845,49 @@ class TagTransitionBankTests(unittest.TestCase):
             "sentence_index": sentence_index,
         }
 
-    def _record(self, source_word, target_word, kinds=("hyphenised",)):
-        return {
-            "kinds": kinds,
-            "source_word": source_word,
-            "target_word": target_word,
-        }
-
-    def test_lookup_counts_and_orders_targets(self):
+    def test_replace_loads_exact_case_names_and_delete_removes_identity(self):
+        identity = self._identity(1)
         self.bank.replace_for_identity(
-            self._identity(1), [self._record("foo-bar", "foobar")],
-            "a", timestamp="2026-01-01T00:00:00Z",
+            identity, {"Gagauz-Eli", "Gagauz-Eli", "Ştefan"}, "a",
         )
-        self.bank.replace_for_identity(
-            self._identity(2), [self._record("foo-bar", "foobar")],
-            "b", timestamp="2026-01-03T00:00:00Z",
-        )
-        self.bank.replace_for_identity(
-            self._identity(3), [self._record("foo-bar", "foo-bar-baz")],
-            "c", timestamp="2026-01-02T00:00:00Z",
-        )
-
-        targets = self.bank.lookup({"hyphenised"}, "foo-bar")
 
         self.assertEqual(
-            [(row["target_word"], row["approval_count"]) for row in targets],
-            [("foobar", 2), ("foo-bar-baz", 1)],
+            self.bank.names_for_identity(identity), ["Gagauz-Eli", "Ştefan"],
         )
+        self.assertEqual(self.bank.load_names(), {"Gagauz-Eli", "Ştefan"})
+        self.assertEqual(
+            self.bank.delete_for_identity(identity), 2,
+        )
+        self.assertEqual(self.bank.load_names(), set())
+
         with sqlite3.connect(self.path) as connection:
             self.assertEqual(
                 connection.execute("PRAGMA journal_mode").fetchone()[0], "wal",
             )
 
-    def test_reapproval_replaces_identity_rows_and_delete_removes_them(self):
-        identity = self._identity(1)
-        self.bank.replace_for_identity(
-            identity, [self._record("foo-bar", "foobar")], "a",
-        )
-        self.bank.replace_for_identity(
-            identity,
-            [self._record("foo-bar", "foo-bar-baz", ("romanism",))],
-            "b",
-        )
+    def test_reapproval_replaces_only_that_identity(self):
+        first = self._identity(1)
+        second = self._identity(2)
+        self.bank.replace_for_identity(first, {"Old-Name"}, "a")
+        self.bank.replace_for_identity(second, {"Other-Name"}, "a")
 
-        self.assertEqual(self.bank.lookup({"hyphenised"}, "foo-bar"), [])
+        self.bank.replace_for_identity(first, {"New-Name"}, "b")
+
+        self.assertEqual(self.bank.names_for_identity(first), ["New-Name"])
+        self.assertEqual(self.bank.names_for_identity(second), ["Other-Name"])
         self.assertEqual(
-            [row["target_word"] for row in self.bank.lookup(
-                {"romanism"}, "foo-bar",
-            )],
-            ["foo-bar-baz"],
+            self.bank.load_names(), {"New-Name", "Other-Name"},
         )
 
-        self.bank.delete_for_identity(identity)
-        self.assertEqual(self.bank.lookup({"romanism"}, "foo-bar"), [])
-
-    def test_auto_rejection_events_include_bank_target(self):
+    def test_restart_reloads_names_from_sqlite(self):
         self.bank.replace_for_identity(
-            self._identity(1),
-            [self._record(
-                "Ședin-ța", "Şedinţa", ("hyphenised", "romanism"),
-            )],
-            "a",
+            self._identity(1), {"Gagauz-Eli"}, "a",
         )
-        text = "Ședin-ța"
-        tags = [
-            {
-                "left_pos": 0,
-                "right_pos": 8,
-                "type": "deromanised-auto-ranker",
-                "candidates": ["Ședin-ța"],
-                "source_word": "Ședin-ța",
-            },
-            {
-                "left_pos": 0,
-                "right_pos": 8,
-                "type": "dehyphenised-auto-ranker",
-                "candidates": ["Ședin-ța"],
-                "source_word": "Ședin-ța",
-            },
-        ]
 
-        events = tag_candidates.auto_rejection_events(text, tags, self.bank)
+        restarted = proper_name_bank.ValidatedProperNameBank(self.path)
+        restarted.initialize()
 
-        self.assertEqual(events, [{
-            "left_pos": 0,
-            "right_pos": 8,
-            "kinds": ["hyphenised", "romanism"],
-            "source_word": "Ședin-ța",
-            "target_word": "Şedinţa",
-        }])
+        self.assertEqual(restarted.load_names(), {"Gagauz-Eli"})
 
 
 class SentenceRankerExplicitTextsTests(unittest.TestCase):
@@ -1166,10 +1110,35 @@ class BuildLsTasksTests(unittest.TestCase):
         self.assertEqual(task_data["tags"], source_tags)
         self.assertEqual(source_tags[0]["candidates"], [])
 
-    def test_learned_transition_rewrites_and_emits_auto_tags(self):
+    def _build_task(self, text, tags, known_words=None, validated_names=None,
+                    approved_forms=None):
+        task_data = {"raw_text": text, "tags": tags}
+        sentences = [{
+            "index": 0,
+            "text": text,
+            "file_name": "book.pdf",
+            "relative_path": "nested/book.pdf",
+            "page_nr": 2,
+            "sentence_index": 3,
+            "total": 4,
+            "data": task_data,
+        }]
+        fake_project = types.SimpleNamespace(
+            _sentences=sentences,
+            known_words=set(known_words or ()),
+            approved_forms={
+                key: set(values)
+                for key, values in (approved_forms or {}).items()
+            },
+            validated_proper_names=set(validated_names or ()),
+        )
+        tasks = dispatch.build_ls_tasks(
+            fake_project, [{"idx": 0, "score": 1.0}],
+        )
+        return tasks[0]["data"], task_data
+
+    def test_known_combined_candidate_rewrites_and_emits_auto_tags(self):
         text = "Ședin-ța și x."
-        tag_left = 0
-        tag_right = len("Ședin-ța")
         later_left = text.index("x")
         source_tags = [
             _canonical_tag(text, "Ședin-ța", "hyphenised"),
@@ -1181,128 +1150,260 @@ class BuildLsTasksTests(unittest.TestCase):
                 "candidates": [],
             },
         ]
-        task_data = {
-            "raw_text": text,
-            "file_name": "book.pdf",
-            "relative_path": "nested/book.pdf",
-            "page_nr": 2,
-            "sentence_index": 3,
-            "total_sentences": 4,
-            "tags": source_tags,
-        }
-        sentences = [{
-            "index": 0,
-            "text": text,
-            "file_name": "book.pdf",
-            "relative_path": "nested/book.pdf",
-            "page_nr": 2,
-            "sentence_index": 3,
-            "total": 4,
-            "data": task_data,
-        }]
-        with tempfile.TemporaryDirectory() as tmp:
-            bank = tag_candidates.TagTransitionBank(
-                Path(tmp) / "tag_transitions.sqlite3",
-            )
-            bank.initialize()
-            bank.replace_for_identity(
-                _sentence("book.pdf", "nested/book.pdf", 2, 3),
-                [{
-                    "kinds": ("hyphenised", "romanism"),
-                    "source_word": "Ședin-ța",
-                    "target_word": "Şedinţa",
-                }],
-                "annotator",
-            )
-            fake_project = types.SimpleNamespace(
-                _sentences=sentences,
-                tag_transitions=bank,
-            )
 
-            tasks = dispatch.build_ls_tasks(
-                fake_project, [{"idx": 0, "score": 1.0}],
-            )
+        data, task_data = self._build_task(
+            text, source_tags, {"şedinţa"},
+        )
 
-        data = tasks[0]["data"]
         self.assertEqual(data["raw_text"], "Şedinţa și x.")
         self.assertEqual(data["original"], text)
         self.assertTrue(data["autocorrected_by_ranker"])
-        self.assertEqual(
-            {tag["type"] for tag in data["tags"][:2]},
-            {"deromanised-auto-ranker", "dehyphenised-auto-ranker"},
-        )
-        for tag in data["tags"][:2]:
+        auto_types = {
+            "deromanised-auto-ranker", "dehyphenised-auto-ranker",
+        }
+        auto_tags = [
+            tag for tag in data["tags"] if tag["type"] in auto_types
+        ]
+        self.assertEqual({tag["type"] for tag in auto_tags}, auto_types)
+        for tag in auto_tags:
             self.assertEqual((tag["left_pos"], tag["right_pos"]), (
-                tag_left, tag_left + len("Şedinţa"),
+                0, len("Şedinţa"),
             ))
             self.assertEqual(tag["source_word"], "Ședin-ța")
             self.assertIn("Ședin-ța", tag["candidates"])
-        later_tag = data["tags"][2]
-        self.assertEqual(later_tag["type"], "proper-term")
+        self.assertCountEqual(
+            [tag["type"] for tag in data["tags"]],
+            [
+                "deromanised-auto-ranker",
+                "dehyphenised-auto-ranker",
+                "proper-term",
+            ],
+        )
+        later_tag = next(
+            tag for tag in data["tags"] if tag["type"] == "proper-term"
+        )
         self.assertEqual(later_tag["left_pos"], later_left - 1)
         self.assertEqual(task_data["tags"], source_tags)
 
-    def test_ambiguous_transition_adds_all_targets_without_rewrite(self):
-        text = "Ședin-ța"
+    def test_multiple_rewrites_shift_all_later_tags_right_to_left(self):
+        text = "Ședin-ța și premyer-ministru."
+        second_left = text.index("premyer-ministru")
         source_tags = [
-            _canonical_tag(text, text, "hyphenised"),
-            _canonical_tag(text, text, "romanism"),
+            _canonical_tag(text, "Ședin-ța", "hyphenised"),
+            _canonical_tag(text, "Ședin-ța", "romanism"),
+            _canonical_tag(text, "premyer-ministru", "hyphenised"),
+            {
+                "left_pos": len(text) - 1,
+                "right_pos": len(text),
+                "type": "proper-term",
+                "candidates": [],
+            },
         ]
-        task_data = {"raw_text": text, "tags": source_tags}
-        sentences = [{
-            "index": 0,
-            "text": text,
-            "file_name": "book.pdf",
-            "relative_path": "",
-            "page_nr": 0,
-            "sentence_index": 1,
-            "total": 1,
-            "data": task_data,
-        }]
-        with tempfile.TemporaryDirectory() as tmp:
-            bank = tag_candidates.TagTransitionBank(
-                Path(tmp) / "tag_transitions.sqlite3",
-            )
-            bank.initialize()
-            kinds = ("hyphenised", "romanism")
-            bank.replace_for_identity(
-                _sentence("book.pdf", "", 0, 1),
-                [{
-                    "kinds": kinds,
-                    "source_word": "Ședin-ța",
-                    "target_word": "Şedinţa",
-                }],
-                "a",
-                timestamp="2026-01-01T00:00:00Z",
-            )
-            bank.replace_for_identity(
-                _sentence("book.pdf", "", 0, 2),
-                [{
-                    "kinds": kinds,
-                    "source_word": "Ședin-ța",
-                    "target_word": "Sedinta",
-                }],
-                "b",
-                timestamp="2026-01-02T00:00:00Z",
-            )
-            fake_project = types.SimpleNamespace(
-                _sentences=sentences,
-                tag_transitions=bank,
-            )
 
-            tasks = dispatch.build_ls_tasks(
-                fake_project, [{"idx": 0, "score": 1.0}],
-            )
+        data, _ = self._build_task(
+            text, source_tags, {"şedinţa", "premyerministru"},
+        )
 
-        data = tasks[0]["data"]
+        expected = "Şedinţa și premyerministru."
+        self.assertEqual(data["raw_text"], expected)
+        self.assertTrue(data["autocorrected_by_ranker"])
+        auto_types = {
+            "deromanised-auto-ranker", "dehyphenised-auto-ranker",
+        }
+        auto_tags = [
+            tag for tag in data["tags"] if tag["type"] in auto_types
+        ]
+        first_autos = [tag for tag in auto_tags if tag["left_pos"] == 0]
+        second_auto = [tag for tag in auto_tags if tag["left_pos"] != 0]
+        self.assertEqual(
+            {tag["type"] for tag in first_autos}, auto_types,
+        )
+        for tag in first_autos:
+            self.assertEqual(
+                expected[tag["left_pos"]:tag["right_pos"]], "Şedinţa",
+            )
+        self.assertEqual(len(second_auto), 1)
+        self.assertEqual(second_auto[0]["type"], "dehyphenised-auto-ranker")
+        self.assertEqual(
+            expected[
+                second_auto[0]["left_pos"]:second_auto[0]["right_pos"]
+            ],
+            "premyerministru",
+        )
+        source_types = [tag["type"] for tag in data["tags"]]
+        self.assertNotIn("hyphenised", source_types)
+        self.assertNotIn("romanism", source_types)
+        proper_term = next(
+            tag for tag in data["tags"] if tag["type"] == "proper-term"
+        )
+        self.assertEqual(proper_term["left_pos"], len(expected) - 1)
+        self.assertGreater(second_left, 0)
+
+    def test_unknown_candidate_stays_a_suggestion(self):
+        text = "premyer-ministru"
+        tags = [_canonical_tag(text, text, "hyphenised")]
+
+        data, _ = self._build_task(text, tags, {"other"})
+
+        self.assertEqual(data["raw_text"], text)
+        self.assertNotIn("autocorrected_by_ranker", data)
+        self.assertEqual(data["tags"][0]["candidates"], ["premyerministru"])
+
+    def test_multiple_known_candidates_do_not_rewrite(self):
+        text = "foo-bar"
+        tags = [_canonical_tag(
+            text, text, "hyphenised", ["foobar", "foo-baz"],
+        )]
+
+        data, _ = self._build_task(text, tags, {"foobar", "foo-baz"})
+
         self.assertEqual(data["raw_text"], text)
         self.assertNotIn("autocorrected_by_ranker", data)
         self.assertEqual(
-            data["tags"][0]["candidates"][:2], ["Sedinta", "Şedinţa"],
+            data["tags"][0]["candidates"], ["foobar", "foo-baz"],
         )
+
+    def test_known_lookup_is_case_insensitive_and_preserves_candidate(self):
+        text = "FOO-BAR"
+        tags = [_canonical_tag(text, text, "hyphenised")]
+
+        data, _ = self._build_task(text, tags, {"foobar"})
+
+        self.assertEqual(data["raw_text"], "FOOBAR")
+        self.assertTrue(data["autocorrected_by_ranker"])
+
+    def test_approved_unchanged_hyphenated_form_becomes_hyphenised_auto(self):
+        text = "foo-bar"
+        tags = [_canonical_tag(text, text, "hyphenised")]
+
+        data, _ = self._build_task(
+            text, tags, approved_forms={"foo-bar": {"foo-bar"}},
+        )
+
+        self.assertEqual(data["raw_text"], text)
+        self.assertNotIn("autocorrected_by_ranker", data)
+        self.assertEqual(len(data["tags"]), 1)
+        self.assertEqual(data["tags"][0]["type"], "hyphenised-auto-ranker")
+        self.assertEqual(data["tags"][0]["source_word"], "foo-bar")
+
+    def test_approved_dehyphenated_form_replaces_source_tag(self):
+        text = "foo-bar"
+        tags = [_canonical_tag(text, text, "hyphenised")]
+
+        data, _ = self._build_task(
+            text, tags, approved_forms={"foo-bar": {"foobar"}},
+        )
+
+        self.assertEqual(data["raw_text"], "foobar")
+        self.assertTrue(data["autocorrected_by_ranker"])
+        self.assertEqual(len(data["tags"]), 1)
         self.assertEqual(
-            data["tags"][1]["candidates"][:2], ["Sedinta", "Şedinţa"],
+            data["tags"][0]["type"], "dehyphenised-auto-ranker",
         )
+        self.assertEqual(data["tags"][0]["source_word"], "foo-bar")
+
+    def test_approved_combined_form_replaces_whole_source_group(self):
+        text = "Ședin-ța"
+        tags = [
+            _canonical_tag(text, text, "hyphenised"),
+            _canonical_tag(text, text, "romanism"),
+        ]
+
+        data, _ = self._build_task(
+            text, tags, approved_forms={"ședin-ța": {"Şedinţa"}},
+        )
+
+        self.assertEqual(data["raw_text"], "Şedinţa")
+        self.assertTrue(data["autocorrected_by_ranker"])
+        self.assertCountEqual(
+            [tag["type"] for tag in data["tags"]],
+            ["deromanised-auto-ranker", "dehyphenised-auto-ranker"],
+        )
+
+    def test_approved_conflict_prepends_candidates_without_known_fallback(self):
+        text = "foo-bar"
+        tags = [_canonical_tag(text, text, "hyphenised")]
+
+        data, _ = self._build_task(
+            text,
+            tags,
+            {"foobar"},
+            approved_forms={"foo-bar": {"foo-qux", "foo-baz"}},
+        )
+
+        self.assertEqual(data["raw_text"], text)
+        self.assertNotIn("autocorrected_by_ranker", data)
+        self.assertEqual([tag["type"] for tag in data["tags"]], ["hyphenised"])
+        self.assertEqual(
+            data["tags"][0]["candidates"],
+            ["foo-baz", "foo-qux", "foobar"],
+        )
+
+    def test_approved_lookup_is_case_insensitive_and_preserves_target_case(self):
+        text = "FOO-BAR"
+        tags = [_canonical_tag(text, text, "hyphenised")]
+
+        data, _ = self._build_task(
+            text, tags, approved_forms={"foo-bar": {"Foobar"}},
+        )
+
+        self.assertEqual(data["raw_text"], "Foobar")
+        self.assertTrue(data["autocorrected_by_ranker"])
+        self.assertEqual(
+            data["tags"][0]["type"], "dehyphenised-auto-ranker",
+        )
+
+    def test_combined_group_requires_the_combined_candidate(self):
+        text = "Ședin-ța"
+        tags = [
+            _canonical_tag(text, text, "hyphenised"),
+            _canonical_tag(text, text, "romanism"),
+        ]
+
+        data, _ = self._build_task(
+            text, tags, {"şedin-ţa", "ședința"},
+        )
+
+        self.assertEqual(data["raw_text"], text)
+        self.assertNotIn("autocorrected_by_ranker", data)
+        self.assertIn("Şedinţa", data["tags"][0]["candidates"])
+
+    def test_validated_proper_name_is_suppressed_and_cleared(self):
+        text = "Gagauz-Eli"
+        tags = [_canonical_tag(text, text, "proper-name", ["existing"])]
+
+        data, _ = self._build_task(
+            text, tags, validated_names={"Gagauz-Eli"},
+        )
+
+        self.assertEqual(data["raw_text"], text)
+        self.assertEqual(data["tags"][0]["type"], "proper-name-validated")
+        self.assertEqual(data["tags"][0]["candidates"], [])
+        self.assertEqual(data["tags"][0]["source_word"], text)
+
+    def test_proper_name_validation_is_exact_case(self):
+        text = "Gagauz-Eli"
+        tags = [_canonical_tag(text, text, "proper-name")]
+
+        data, _ = self._build_task(
+            text, tags, validated_names={"Gagauz-ELI"},
+        )
+
+        self.assertEqual(data["tags"][0]["type"], "proper-name")
+        self.assertEqual(data["tags"][0]["candidates"], ["GagauzEli"])
+
+    def test_validated_proper_term_is_suppressed_and_cleared(self):
+        text = "Ana-Sözü"
+        tags = [_canonical_tag(text, text, "proper-term", ["existing"])]
+
+        data, _ = self._build_task(
+            text, tags, validated_names={"Ana-Sözü"},
+        )
+
+        self.assertEqual(data["raw_text"], text)
+        self.assertEqual(data["tags"][0]["type"], "proper-term-validated")
+        self.assertEqual(data["tags"][0]["candidates"], [])
+        self.assertEqual(data["tags"][0]["source_word"], text)
 
     def test_dispatch_rejects_malformed_tags_and_logs(self):
         text = "bad"
@@ -1368,6 +1469,7 @@ class _FakeProject:
         }
         self.tagged_data = []
         self.known_words = set()
+        self.validated_proper_names = set()
         self.ranker = _FakeRanker()
         self.annotated_ids = set()
         self._dataset_revision = 0
@@ -1448,10 +1550,12 @@ class WebhookTagTests(unittest.TestCase):
         )
         self.addCleanup(self.project.manual_corpus.close)
         self.project.base = self.tmp.name
-        self.project.tag_transitions = tag_candidates.TagTransitionBank(
-            Path(self.tmp.name) / "tag_transitions.sqlite3",
+        self.project.validated_proper_names_bank = (
+            proper_name_bank.ValidatedProperNameBank(
+                Path(self.tmp.name) / "validated_proper_names.sqlite3",
+            )
         )
-        self.project.tag_transitions.initialize()
+        self.project.validated_proper_names_bank.initialize()
         self.app = flask.Flask(__name__)
 
         patches = [
@@ -1494,49 +1598,101 @@ class WebhookTagTests(unittest.TestCase):
             },
         }
 
-    def test_approval_learns_and_reapproval_replaces_combined_transition(self):
-        tags = [
-            {
-                "left_pos": 0,
-                "right_pos": 7,
-                "type": "hyphenised",
-                "candidates": [],
-                "source_word": "Ședin-ța",
-            },
-            {
-                "left_pos": 0,
-                "right_pos": 7,
-                "type": "romanism",
-                "candidates": [],
-                "source_word": "Ședin-ța",
-            },
-        ]
-        kinds = {"hyphenised", "romanism"}
+    def _proper_name_tag(self, name, tag_type="proper-name"):
+        return {
+            "left_pos": 0,
+            "right_pos": len(name),
+            "type": tag_type,
+            "candidates": [],
+            "source_word": name,
+        }
 
-        self._post(self._approval_payload(tags, "Şedinţa"))
+    def test_approval_converts_edited_auto_tag_before_storage(self):
+        corrected = "premyer-ministr"
+        tags = [{
+            "left_pos": 0,
+            "right_pos": len(corrected),
+            "type": "dehyphenised-auto-ranker",
+            "candidates": [],
+            "source_word": "premyer-ministru",
+            "original": "premyerministru",
+        }]
+
+        self._post(self._approval_payload(
+            tags, corrected, raw_text="premyer-ministru",
+        ))
+
+        stored = self._stored_entries()[-1]["tags"]
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["type"], "hyphenised")
+        self.assertNotIn("original", stored[0])
         self.assertEqual(
-            [
-                row["target_word"]
-                for row in self.project.tag_transitions.lookup(
-                    kinds, "Ședin-ța",
-                )
-            ],
-            ["Şedinţa"],
+            self.project.approved_forms,
+            {"premyer-ministru": {corrected}},
         )
 
-        self._post(self._approval_payload(tags, "Ședința"))
-        targets = self.project.tag_transitions.lookup(kinds, "Ședin-ța")
-        self.assertEqual([row["target_word"] for row in targets], ["Ședința"])
+    def test_approval_learns_hyphenated_proper_name_and_reapproval_removes_it(self):
+        name = "Gagauz-Eli"
+        tags = [self._proper_name_tag(name)]
 
-    def test_rejection_and_annotation_delete_remove_transitions(self):
+        self._post(self._approval_payload(tags, name, raw_text=name))
+
+        self.assertEqual(self.project.validated_proper_names, {name})
+        self.assertEqual(
+            self.project.validated_proper_names_bank.names_for_identity(
+                _sentence("book.pdf", "nested/book.pdf", 2, 1),
+            ),
+            [name],
+        )
+
+        self._post(self._approval_payload([], name, raw_text=name))
+
+        self.assertEqual(self.project.validated_proper_names, set())
+        self.assertEqual(
+            self.project.validated_proper_names_bank.names_for_identity(
+                _sentence("book.pdf", "nested/book.pdf", 2, 1),
+            ),
+            [],
+        )
+
+    def test_approval_learns_romanism_proper_name(self):
+        name = "Ștefan"
+        tags = [self._proper_name_tag(name)]
+
+        self._post(self._approval_payload(tags, name, raw_text=name))
+
+        self.assertEqual(self.project.validated_proper_names, {name})
+
+    def test_approval_learns_hyphenated_proper_term(self):
+        name = "Ana-Sözü"
+        tags = [self._proper_name_tag(name, tag_type="proper-term")]
+
+        self._post(self._approval_payload(tags, name, raw_text=name))
+
+        self.assertEqual(self.project.validated_proper_names, {name})
+
+    def test_approval_learns_validated_proper_term(self):
+        name = "Ana-Sözü"
+        tags = [self._proper_name_tag(
+            name, tag_type="proper-term-validated",
+        )]
+
+        self._post(self._approval_payload(tags, name, raw_text=name))
+
+        self.assertEqual(self.project.validated_proper_names, {name})
+
+    def test_plain_proper_name_is_not_validated(self):
+        name = "Ana"
+        tags = [self._proper_name_tag(name)]
+
+        self._post(self._approval_payload(tags, name, raw_text=name))
+
+        self.assertEqual(self.project.validated_proper_names, set())
+
+    def test_rejection_and_annotation_delete_remove_validated_names(self):
         identity = _sentence("book.pdf", "nested/book.pdf", 2, 1)
-        record = [{
-            "kinds": ("hyphenised",),
-            "source_word": "foo-bar",
-            "target_word": "foobar",
-        }]
-        self.project.tag_transitions.replace_for_identity(
-            identity, record, "annotator",
+        self.project.validated_proper_names_bank.replace_for_identity(
+            identity, {"Gagauz-Eli"}, "annotator",
         )
 
         rejection = {
@@ -1549,7 +1705,7 @@ class WebhookTagTests(unittest.TestCase):
             },
             "task": {
                 "data": {
-                    "raw_text": "foo-bar",
+                    "raw_text": "Gagauz-Eli",
                     "file_name": "book.pdf",
                     "relative_path": "nested/book.pdf",
                     "page_nr": 2,
@@ -1560,12 +1716,14 @@ class WebhookTagTests(unittest.TestCase):
         }
         self._post(rejection)
         self.assertEqual(
-            self.project.tag_transitions.lookup({"hyphenised"}, "foo-bar"),
+            self.project.validated_proper_names_bank.names_for_identity(
+                identity,
+            ),
             [],
         )
 
-        self.project.tag_transitions.replace_for_identity(
-            identity, record, "annotator",
+        self.project.validated_proper_names_bank.replace_for_identity(
+            identity, {"Gagauz-Eli"}, "annotator",
         )
         self._post({
             "action": "ANNOTATION_DELETED",
@@ -1578,55 +1736,12 @@ class WebhookTagTests(unittest.TestCase):
             }},
         })
         self.assertEqual(
-            self.project.tag_transitions.lookup({"hyphenised"}, "foo-bar"),
+            self.project.validated_proper_names_bank.names_for_identity(
+                identity,
+            ),
             [],
         )
-
-    def test_auto_tags_do_not_change_bank_and_rejection_is_logged(self):
-        self.project.tag_transitions.replace_for_identity(
-            _sentence("book.pdf", "nested/book.pdf", 2, 1),
-            [{
-                "kinds": ("hyphenised", "romanism"),
-                "source_word": "Ședin-ța",
-                "target_word": "Şedinţa",
-            }],
-            "annotator",
-        )
-        tags = [
-            {
-                "left_pos": 0,
-                "right_pos": 8,
-                "type": "deromanised-auto-ranker",
-                "candidates": ["Ședin-ța"],
-                "source_word": "Ședin-ța",
-            },
-            {
-                "left_pos": 0,
-                "right_pos": 8,
-                "type": "dehyphenised-auto-ranker",
-                "candidates": ["Ședin-ța"],
-                "source_word": "Ședin-ța",
-            },
-        ]
-
-        self._post(self._approval_payload(
-            tags, "Ședin-ța", raw_text="Şedinţa",
-        ))
-
-        self.assertEqual(
-            [
-                row["target_word"]
-                for row in self.project.tag_transitions.lookup(
-                    {"hyphenised", "romanism"}, "Ședin-ța",
-                )
-            ],
-            ["Şedinţa"],
-        )
-        reject_log = Path(self.project.base) / "rejects.log"
-        line = reject_log.read_text(encoding="utf-8")
-        self.assertIn("rejected-auto-rewrite", line)
-        self.assertIn("source='Ședin-ța'", line)
-        self.assertIn("target='Şedinţa'", line)
+        self.assertEqual(self.project.validated_proper_names, set())
 
     def test_missing_coordinates_return_400_without_mutation(self):
         payload = {
@@ -2286,6 +2401,196 @@ class ManualCorpusStoreTests(unittest.TestCase):
 
         self.assertEqual(self._stored_entries(), self.project.tagged_data)
         self.assertFalse(self.path.exists())
+
+    def test_rebuild_approved_forms_tracks_approval_reapproval_and_rejection(self):
+        store = self._store()
+        corrected = "Gagauz-Eli"
+        entry = _manual_entry(corrected=corrected)
+        entry["tags"] = [
+            {
+                "left_pos": 0,
+                "right_pos": len(corrected),
+                "type": "hyphenised",
+                "candidates": [],
+                "source_word": "Gagauz-ELI",
+            },
+            {
+                "left_pos": 0,
+                "right_pos": len(corrected),
+                "type": "proper-term-validated",
+                "candidates": [],
+                "source_word": "Gagauz-Eli",
+            },
+        ]
+
+        store.upsert(entry)
+        self.assertEqual(
+            self.project.approved_forms,
+            {"gagauz-eli": {"Gagauz-Eli"}},
+        )
+
+        corrected = "GagauzEli"
+        entry = _manual_entry(corrected=corrected)
+        entry["tags"] = [{
+            "left_pos": 0,
+            "right_pos": len(corrected),
+            "type": "hyphenised",
+            "candidates": [],
+            "source_word": "Gagauz-Eli",
+        }]
+        store.upsert(entry)
+        self.assertEqual(
+            self.project.approved_forms,
+            {"gagauz-eli": {"GagauzEli"}},
+        )
+
+        store.upsert(_manual_entry(corrected=None, rejected=True))
+        self.assertEqual(self.project.approved_forms, {})
+
+    def test_rebuild_approved_forms_uses_span_when_source_word_missing(self):
+        store = self._store()
+        corrected = "Ana-Sözü"
+        entry = _manual_entry(corrected=corrected)
+        entry["tags"] = [{
+            "left_pos": 0,
+            "right_pos": len(corrected),
+            "type": "proper-term",
+            "candidates": [],
+        }]
+
+        store.upsert(entry)
+
+        self.assertEqual(
+            self.project.approved_forms,
+            {"ana-sözü": {"Ana-Sözü"}},
+        )
+
+    def test_rebuild_approved_forms_feeds_unedited_auto_tags(self):
+        store = self._store()
+        corrected = "premyerministru"
+        entry = _manual_entry(corrected=corrected)
+        entry["tags"] = [{
+            "left_pos": 0,
+            "right_pos": len(corrected),
+            "type": "dehyphenised-auto-ranker",
+            "candidates": ["premyer-ministru"],
+            "source_word": "premyer-ministru",
+        }]
+
+        store.upsert(entry)
+
+        self.assertEqual(
+            self.project.approved_forms,
+            {"premyer-ministru": {"premyerministru"}},
+        )
+
+    def test_rebuild_approved_forms_ignores_plain_proper_tags(self):
+        store = self._store()
+        corrected = "Ana Sözü"
+        entry = _manual_entry(corrected=corrected)
+        entry["tags"] = [{
+            "left_pos": 0,
+            "right_pos": len(corrected),
+            "type": "proper-term",
+            "candidates": [],
+        }]
+
+        store.upsert(entry)
+
+        self.assertEqual(self.project.approved_forms, {})
+
+    def test_upsert_converts_edited_auto_tags_to_manual_tags(self):
+        store = self._store()
+        corrected = "premyer-ministr"
+        entry = _manual_entry(corrected=corrected)
+        entry["tags"] = [{
+            "left_pos": 0,
+            "right_pos": len(corrected),
+            "type": "dehyphenised-auto-ranker",
+            "candidates": ["premyerministru"],
+            "source_word": "premyer-ministru",
+            "original": "premyerministru",
+        }]
+
+        store.upsert(entry)
+
+        stored = self.project.tagged_data[0]["tags"]
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["type"], "hyphenised")
+        self.assertEqual(stored[0]["source_word"], "premyer-ministru")
+        self.assertNotIn("original", stored[0])
+        self.assertEqual(
+            self.project.approved_forms,
+            {"premyer-ministru": {corrected}},
+        )
+
+    def test_upsert_converts_combined_edited_auto_tags(self):
+        store = self._store()
+        corrected = "Sedinta"
+        entry = _manual_entry(corrected=corrected)
+        entry["tags"] = [
+            {
+                "left_pos": 0,
+                "right_pos": len(corrected),
+                "type": "deromanised-auto-ranker",
+                "candidates": ["Şedin-ţa"],
+                "source_word": "Ședin-ța",
+                "original": "Şedinţa",
+            },
+            {
+                "left_pos": 0,
+                "right_pos": len(corrected),
+                "type": "dehyphenised-auto-ranker",
+                "candidates": ["Şedin-ţa"],
+                "source_word": "Ședin-ța",
+                "original": "Şedinţa",
+            },
+        ]
+
+        store.upsert(entry)
+
+        self.assertCountEqual(
+            [tag["type"] for tag in self.project.tagged_data[0]["tags"]],
+            ["romanism", "hyphenised"],
+        )
+
+    def test_upsert_keeps_unedited_auto_tags_and_strips_original(self):
+        store = self._store()
+        corrected = "premyerministru"
+        entry = _manual_entry(corrected=corrected)
+        entry["tags"] = [{
+            "left_pos": 0,
+            "right_pos": len(corrected),
+            "type": "dehyphenised-auto-ranker",
+            "candidates": ["premyer-ministru"],
+            "source_word": "premyer-ministru",
+            "original": "premyerministru",
+        }]
+
+        store.upsert(entry)
+
+        stored = self.project.tagged_data[0]["tags"][0]
+        self.assertEqual(stored["type"], "dehyphenised-auto-ranker")
+        self.assertNotIn("original", stored)
+
+    def test_upsert_leaves_auto_tag_unchanged_without_original(self):
+        store = self._store()
+        corrected = "premyerministru"
+        entry = _manual_entry(corrected=corrected)
+        entry["tags"] = [{
+            "left_pos": 0,
+            "right_pos": len(corrected),
+            "type": "dehyphenised-auto-ranker",
+            "candidates": [],
+            "source_word": "premyer-ministru",
+        }]
+
+        store.upsert(entry)
+
+        self.assertEqual(
+            self.project.tagged_data[0]["tags"][0]["type"],
+            "dehyphenised-auto-ranker",
+        )
 
     def test_upsert_replaces_all_matching_duplicates_but_leaves_other_keys(self):
         duplicate_one = _manual_entry(corrected="Old one.")

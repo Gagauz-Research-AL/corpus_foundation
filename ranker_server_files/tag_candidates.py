@@ -1,10 +1,4 @@
-import json
 import logging
-import os
-import sqlite3
-from datetime import datetime, timezone
-
-from ranker_server_files.dispatch_tx import SourceIdentity
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -26,10 +20,13 @@ ACTION_TAG_TYPES = frozenset({
     "romanism", "hyphenised", "hyphenated-multi-variant",
 })
 AUTO_RANKER_TAG_TYPES = frozenset({
-    "deromanised-auto-ranker", "dehyphenised-auto-ranker",
+    "deromanised-auto-ranker",
+    "dehyphenised-auto-ranker",
+    "hyphenised-auto-ranker",
 })
 _DEROMANISED_AUTO = "deromanised-auto-ranker"
 _DEHYPHENISED_AUTO = "dehyphenised-auto-ranker"
+_HYPHENISED_AUTO = "hyphenised-auto-ranker"
 
 
 class MalformedTagError(ValueError):
@@ -42,12 +39,6 @@ def deromanise(word):
 
 def dehyphenate(word):
     return word.replace("-", "")
-
-
-def kinds_key(kinds):
-    return json.dumps(
-        sorted(set(kinds)), ensure_ascii=False, separators=(",", ":"),
-    )
 
 
 def add_source_words(text, tags):
@@ -87,86 +78,17 @@ def group_action_tags(tags):
     ]
 
 
-def learnable_transitions(text, tags):
-    records = {}
-    for group in group_action_tags(tags):
-        source_words = {
-            tag.get("source_word")
-            for tag in group["tags"]
-            if isinstance(tag.get("source_word"), str)
-            and tag.get("source_word")
-        }
-        if len(source_words) != 1:
-            continue
-        source_word = next(iter(source_words))
-        target_word = text[group["left_pos"]:group["right_pos"]]
-        if not target_word or source_word == target_word:
-            continue
-        kinds = tuple(sorted(group["kinds"]))
-        records[(kinds_key(kinds), source_word)] = {
-            "kinds": kinds,
-            "source_word": source_word,
-            "target_word": target_word,
-        }
-    return list(records.values())
-
-
-def auto_tag_types_for_kinds(kinds):
+def auto_tag_types_for_kinds(kinds, target_word=None):
     kinds = set(kinds)
     auto_types = []
     if "romanism" in kinds:
         auto_types.append(_DEROMANISED_AUTO)
     if kinds & {"hyphenised", "hyphenated-multi-variant"}:
-        auto_types.append(_DEHYPHENISED_AUTO)
+        if isinstance(target_word, str) and "-" in target_word:
+            auto_types.append(_HYPHENISED_AUTO)
+        else:
+            auto_types.append(_DEHYPHENISED_AUTO)
     return auto_types
-
-
-def auto_rejection_events(text, tags, bank=None):
-    events = []
-    for group in _group_auto_tags(tags):
-        source_words = {
-            tag.get("source_word")
-            for tag in group["tags"]
-            if isinstance(tag.get("source_word"), str)
-            and tag.get("source_word")
-        }
-        if len(source_words) != 1:
-            continue
-        source_word = next(iter(source_words))
-        if text[group["left_pos"]:group["right_pos"]] != source_word:
-            continue
-
-        auto_types = {_tag_type(tag) for tag in group["tags"]}
-        kind_sets = _auto_kind_sets(auto_types)
-        target_word = None
-        kinds = None
-        if bank is not None:
-            for kind_set in kind_sets:
-                rows = bank.lookup(kind_set, source_word)
-                if rows:
-                    target_word = rows[0]["target_word"]
-                    kinds = sorted(kind_set)
-                    break
-        if target_word is None:
-            for tag in group["tags"]:
-                original = tag.get("original")
-                if (
-                    isinstance(original, str)
-                    and original
-                    and original != source_word
-                ):
-                    target_word = original
-                    break
-        if kinds is None and kind_sets:
-            kinds = sorted(set().union(*kind_sets))
-        events.append({
-            "left_pos": group["left_pos"],
-            "right_pos": group["right_pos"],
-            "kinds": kinds or [],
-            "source_word": source_word,
-            "target_word": target_word or "",
-        })
-    return events
 
 
 def validate_task_data(data, text, context=None):
@@ -293,46 +215,6 @@ def _tag_span(tag):
     return left_pos, right_pos
 
 
-def _group_auto_tags(tags):
-    groups = {}
-    for tag in tags:
-        if _tag_type(tag) not in AUTO_RANKER_TAG_TYPES:
-            continue
-        span = _tag_span(tag)
-        if span is None:
-            continue
-        if span not in groups:
-            groups[span] = {
-                "left_pos": span[0],
-                "right_pos": span[1],
-                "tags": [],
-            }
-        groups[span]["tags"].append(tag)
-    return [
-        groups[key]
-        for key in sorted(groups, key=lambda span: (span[0], span[1]))
-    ]
-
-
-def _auto_kind_sets(auto_types):
-    auto_types = set(auto_types)
-    has_deromanised = _DEROMANISED_AUTO in auto_types
-    has_dehyphenised = _DEHYPHENISED_AUTO in auto_types
-    if has_deromanised and has_dehyphenised:
-        return [
-            frozenset({"romanism", "hyphenised"}),
-            frozenset({"romanism", "hyphenated-multi-variant"}),
-        ]
-    if has_deromanised:
-        return [frozenset({"romanism"})]
-    if has_dehyphenised:
-        return [
-            frozenset({"hyphenised"}),
-            frozenset({"hyphenated-multi-variant"}),
-        ]
-    return []
-
-
 def _copy_tag(tag):
     copied = dict(tag)
     if "candidates" in tag:
@@ -372,138 +254,3 @@ def _format_context(context):
         if key in context:
             parts.append(f"{key}={context[key]!r}")
     return " ".join(parts) if parts else "context=unknown"
-
-
-class TagTransitionBank:
-    def __init__(self, path, busy_timeout_ms=5000):
-        self.path = os.fspath(path)
-        self.busy_timeout_ms = int(busy_timeout_ms)
-
-    def initialize(self):
-        with self._connect() as connection:
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS transitions (
-                    file_name TEXT NOT NULL,
-                    relative_path TEXT NOT NULL,
-                    page_nr INTEGER NOT NULL,
-                    sentence_index INTEGER NOT NULL,
-                    kinds TEXT NOT NULL,
-                    source_word TEXT NOT NULL,
-                    target_word TEXT NOT NULL,
-                    author TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY (
-                        file_name, relative_path, page_nr, sentence_index,
-                        kinds, source_word
-                    )
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS transitions_lookup
-                ON transitions (kinds, source_word)
-                """
-            )
-
-    def replace_for_identity(self, identity, records, author, timestamp=None):
-        identity_key = _identity_tuple(identity)
-        timestamp = timestamp or _utc_now()
-        rows = {}
-        for record in records:
-            kinds = tuple(sorted(set(record["kinds"])))
-            source_word = record["source_word"]
-            target_word = record["target_word"]
-            if not source_word or not target_word or source_word == target_word:
-                continue
-            rows[(kinds_key(kinds), source_word)] = (
-                *identity_key,
-                kinds_key(kinds),
-                source_word,
-                target_word,
-                str(author or ""),
-                timestamp,
-                timestamp,
-            )
-
-        with self._connect() as connection:
-            connection.execute(
-                """
-                DELETE FROM transitions
-                WHERE file_name = ? AND relative_path = ?
-                  AND page_nr = ? AND sentence_index = ?
-                """,
-                identity_key,
-            )
-            if rows:
-                connection.executemany(
-                    """
-                    INSERT INTO transitions (
-                        file_name, relative_path, page_nr, sentence_index,
-                        kinds, source_word, target_word, author,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    list(rows.values()),
-                )
-
-    def delete_for_identity(self, identity):
-        identity_key = _identity_tuple(identity)
-        with self._connect() as connection:
-            connection.execute(
-                """
-                DELETE FROM transitions
-                WHERE file_name = ? AND relative_path = ?
-                  AND page_nr = ? AND sentence_index = ?
-                """,
-                identity_key,
-            )
-
-    def lookup(self, kinds, source_word):
-        if not isinstance(source_word, str) or not source_word:
-            return []
-        with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT target_word, COUNT(*) AS approval_count,
-                       MAX(updated_at) AS latest
-                FROM transitions
-                WHERE kinds = ? AND source_word = ?
-                GROUP BY target_word
-                ORDER BY approval_count DESC, latest DESC, target_word ASC
-                """,
-                (kinds_key(kinds), source_word),
-            ).fetchall()
-        return [
-            {
-                "target_word": row["target_word"],
-                "approval_count": row["approval_count"],
-                "latest": row["latest"],
-            }
-            for row in rows
-        ]
-
-    def _connect(self):
-        directory = os.path.dirname(self.path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        connection = sqlite3.connect(
-            self.path, timeout=self.busy_timeout_ms / 1000.0,
-        )
-        connection.row_factory = sqlite3.Row
-        connection.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
-        connection.execute("PRAGMA journal_mode = WAL")
-        connection.execute("PRAGMA synchronous = NORMAL")
-        return connection
-
-
-def _identity_tuple(value):
-    if isinstance(value, SourceIdentity):
-        return value.as_tuple()
-    return SourceIdentity.from_value(value).as_tuple()
-
-
-def _utc_now():
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

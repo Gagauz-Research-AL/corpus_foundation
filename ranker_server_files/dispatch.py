@@ -10,6 +10,8 @@ from ranker_server_files.ls_client import label_studio
 from ranker_server_files.tag_candidates import (
     add_source_words,
     auto_tag_types_for_kinds,
+    dehyphenate,
+    deromanise,
     enrich_tags,
     group_action_tags,
     validate_task_data,
@@ -164,44 +166,126 @@ def get_next_batch(project, batch_size):
     return []
 
 
-def _apply_learned_rewrites(project, text, tags):
-    bank = getattr(project, "tag_transitions", None)
-    if bank is None:
-        return text, tags, False
+_VALIDATABLE_INFO_TAG_TYPES = frozenset({"proper-name", "proper-term"})
 
+
+def _validated_proper_name_tags(project, text, tags):
+    validated = getattr(project, "validated_proper_names", None)
+    if not validated:
+        return tags
+
+    prepared = []
+    for tag in tags:
+        tag_type = tag.get("type")
+        tag_type = tag_type.strip().lower() if isinstance(tag_type, str) else ""
+        if tag_type not in _VALIDATABLE_INFO_TAG_TYPES:
+            prepared.append(tag)
+            continue
+        span = text[tag["left_pos"]:tag["right_pos"]]
+        if span not in validated:
+            prepared.append(tag)
+            continue
+        copied = dict(tag)
+        copied["type"] = f"{tag_type}-validated"
+        copied["candidates"] = []
+        prepared.append(copied)
+    return prepared
+
+
+def _group_candidates(group, text):
+    kinds = set(group["kinds"])
+    has_romanism = "romanism" in kinds
+    has_hyphen = bool(
+        kinds & {"hyphenised", "hyphenated-multi-variant"}
+    )
+    expected = None
+    if has_romanism and has_hyphen:
+        span = text[group["left_pos"]:group["right_pos"]]
+        expected = dehyphenate(deromanise(span)).lower()
+
+    candidates = []
+    for tag in group["tags"]:
+        for candidate in tag.get("candidates", []):
+            if not isinstance(candidate, str) or not candidate:
+                continue
+            if expected is not None and candidate.lower() != expected:
+                continue
+            if candidate not in candidates:
+                candidates.append(candidate)
+    return candidates
+
+
+def _group_source_word(group, text):
+    source_words = {
+        tag.get("source_word")
+        for tag in group["tags"]
+        if isinstance(tag.get("source_word"), str)
+        and tag.get("source_word")
+    }
+    if len(source_words) == 1:
+        return next(iter(source_words))
+    return text[group["left_pos"]:group["right_pos"]]
+
+
+def _apply_known_word_rewrites(project, text, tags):
+    known_words = getattr(project, "known_words", None) or set()
+    approved_forms = getattr(project, "approved_forms", None) or {}
     groups = group_action_tags(tags)
-    if not groups:
+    if not groups or (not known_words and not approved_forms):
         return text, tags, False
 
     plans = []
+    conflicts = {}
     for group in groups:
-        source_words = {
-            tag.get("source_word")
-            for tag in group["tags"]
-            if isinstance(tag.get("source_word"), str)
-            and tag.get("source_word")
-        }
-        if len(source_words) != 1:
-            continue
-        source_word = next(iter(source_words))
-        targets = bank.lookup(group["kinds"], source_word)
-        if len(targets) == 1:
-            target_word = targets[0]["target_word"]
-            if target_word and target_word != source_word:
+        kinds = set(group["kinds"])
+        has_hyphen = bool(kinds & {"hyphenised", "hyphenated-multi-variant"})
+        approved_targets = None
+        if has_hyphen and approved_forms:
+            source_word = _group_source_word(group, text)
+            approved_targets = approved_forms.get(source_word.lower())
+        if approved_targets:
+            if len(approved_targets) == 1:
                 plans.append({
                     "left_pos": group["left_pos"],
                     "right_pos": group["right_pos"],
-                    "target_word": target_word,
-                    "source_word": source_word,
+                    "target_word": next(iter(approved_targets)),
+                    "source_word": _group_source_word(group, text),
                     "group": group,
                 })
-        elif len(targets) > 1:
-            for tag in group["tags"]:
-                candidates = tag.setdefault("candidates", [])
-                for target in targets:
-                    target_word = target["target_word"]
-                    if target_word not in candidates:
-                        candidates.append(target_word)
+            else:
+                conflicts[id(group)] = set(approved_targets)
+            continue
+
+        if not known_words:
+            continue
+        known_candidates = [
+            candidate
+            for candidate in _group_candidates(group, text)
+            if candidate.lower() in known_words
+            and candidate != text[group["left_pos"]:group["right_pos"]]
+        ]
+        if len(known_candidates) != 1:
+            continue
+        plans.append({
+            "left_pos": group["left_pos"],
+            "right_pos": group["right_pos"],
+            "target_word": known_candidates[0],
+            "source_word": _group_source_word(group, text),
+            "group": group,
+        })
+
+    for group in groups:
+        targets = conflicts.get(id(group))
+        if not targets:
+            continue
+        ordered = sorted(targets, key=lambda value: (value.lower(), value))
+        for tag in group["tags"]:
+            existing = [
+                candidate
+                for candidate in tag.get("candidates", [])
+                if isinstance(candidate, str) and candidate not in ordered
+            ]
+            tag["candidates"] = ordered + existing
 
     if not plans:
         return text, tags, False
@@ -252,13 +336,16 @@ def _apply_learned_rewrites(project, text, tags):
         base["source_word"] = plan["source_word"]
         base["candidates"] = list(candidates)
         auto_tags = []
-        for auto_type in auto_tag_types_for_kinds(group["kinds"]):
+        for auto_type in auto_tag_types_for_kinds(
+            group["kinds"], plan["target_word"],
+        ):
             auto_tag = dict(base)
             auto_tag["type"] = auto_type
             auto_tag["candidates"] = list(candidates)
             auto_tags.append(auto_tag)
         auto_tags_by_group[id(group)] = auto_tags
 
+    planned_groups = {id(plan["group"]) for plan in plans}
     rewritten_tags = []
     emitted_groups = set()
     for tag in tags:
@@ -267,12 +354,17 @@ def _apply_learned_rewrites(project, text, tags):
             rewritten_tags.append(tag)
             continue
         group_id = id(group)
-        if group_id in emitted_groups:
+        if group_id in conflicts:
+            rewritten_tags.append(tag)
             continue
-        rewritten_tags.extend(auto_tags_by_group.get(group_id, []))
-        emitted_groups.add(group_id)
+        if group_id not in planned_groups:
+            rewritten_tags.append(tag)
+            continue
+        if group_id not in emitted_groups:
+            rewritten_tags.extend(auto_tags_by_group.get(group_id, []))
+            emitted_groups.add(group_id)
 
-    return new_text, rewritten_tags, True
+    return new_text, rewritten_tags, new_text != text
 
 
 def build_ls_tasks(project, batch):
@@ -290,10 +382,12 @@ def build_ls_tasks(project, batch):
         }
         tags = validate_task_data(data, s["text"], context)
         tags = add_source_words(s["text"], tags)
-        rewritten_text, tags, autocorrected = _apply_learned_rewrites(
+        tags = _validated_proper_name_tags(project, s["text"], tags)
+        tags = enrich_tags(s["text"], tags, context)
+        rewritten_text, tags, autocorrected = _apply_known_word_rewrites(
             project, s["text"], tags,
         )
-        data['tags'] = enrich_tags(rewritten_text, tags, context)
+        data['tags'] = tags
         data['original'] = s["text"]
         data['raw_text'] = rewritten_text
         if autocorrected:

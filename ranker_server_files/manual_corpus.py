@@ -9,6 +9,7 @@ from pathlib import Path
 from tagger_files.utils import extract_words, strip_tags
 
 from ranker_server_files.manual_corpus_sqlite import ManualCorpusRepository
+from ranker_server_files.tag_candidates import AUTO_RANKER_TAG_TYPES, deromanise
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -159,8 +160,125 @@ def _fsync_directory(directory):
         os.close(dir_fd)
 
 
+_EDITED_AUTO_MANUAL_TAG_TYPES = {
+    "hyphenised-auto-ranker": ("hyphenised",),
+    "dehyphenised-auto-ranker": ("hyphenised",),
+    "deromanised-auto-ranker": ("romanism",),
+}
+
+
+def _normalize_reviewed_tags(corrected, tags):
+    if not isinstance(tags, list):
+        return tags
+
+    normalized = []
+    converted_keys = set()
+    for tag in tags:
+        if not isinstance(tag, dict):
+            normalized.append(tag)
+            continue
+        copied = dict(tag)
+        original = copied.pop("original", None)
+        tag_type = copied.get("type")
+        tag_type = tag_type.strip().lower() if isinstance(tag_type, str) else ""
+        manual_types = _EDITED_AUTO_MANUAL_TAG_TYPES.get(tag_type)
+        if manual_types and isinstance(original, str) and isinstance(corrected, str):
+            left_pos = copied.get("left_pos")
+            right_pos = copied.get("right_pos")
+            valid_bounds = (
+                not isinstance(left_pos, bool)
+                and not isinstance(right_pos, bool)
+                and isinstance(left_pos, int)
+                and isinstance(right_pos, int)
+                and 0 <= left_pos < right_pos <= len(corrected)
+            )
+            if valid_bounds and corrected[left_pos:right_pos] != original:
+                for manual_type in manual_types:
+                    key = (left_pos, right_pos, manual_type)
+                    if key in converted_keys:
+                        continue
+                    converted_keys.add(key)
+                    converted = dict(copied)
+                    converted["type"] = manual_type
+                    normalized.append(converted)
+                continue
+        normalized.append(copied)
+    return normalized
+
+
+def normalize_manual_entry_tags(entry):
+    if not isinstance(entry, dict) or not isinstance(entry.get("tags"), list):
+        return entry
+    normalized = _normalize_reviewed_tags(entry.get("corrected"), entry["tags"])
+    copied = dict(entry)
+    copied["tags"] = normalized
+    return copied
+
+
+_APPROVED_FORM_TAG_TYPES = frozenset({
+    "hyphenised",
+    "hyphenated-multi-variant",
+    "proper-name",
+    "proper-term",
+    "proper-name-validated",
+    "proper-term-validated",
+}) | AUTO_RANKER_TAG_TYPES
+_CONDITIONAL_APPROVED_FORM_TYPES = frozenset({"proper-name", "proper-term"})
+
+
+def _approved_form_pair(corrected, tag):
+    if not isinstance(corrected, str) or not isinstance(tag, dict):
+        return None
+    tag_type = tag.get("type")
+    tag_type = tag_type.strip().lower() if isinstance(tag_type, str) else ""
+    if tag_type not in _APPROVED_FORM_TAG_TYPES:
+        return None
+
+    left_pos = tag.get("left_pos")
+    right_pos = tag.get("right_pos")
+    if (
+        isinstance(left_pos, bool) or not isinstance(left_pos, int)
+        or isinstance(right_pos, bool) or not isinstance(right_pos, int)
+        or left_pos < 0 or right_pos <= left_pos
+        or right_pos > len(corrected)
+    ):
+        return None
+
+    target = corrected[left_pos:right_pos]
+    if not target:
+        return None
+    if (
+        tag_type in _CONDITIONAL_APPROVED_FORM_TYPES
+        and "-" not in target
+        and deromanise(target) == target
+    ):
+        return None
+
+    source_word = tag.get("source_word")
+    if not isinstance(source_word, str) or not source_word:
+        source_word = target
+    return source_word.lower(), target
+
+
+def _approved_form_caches(entries):
+    approved_forms = {}
+    for entry in entries:
+        if not is_approved_entry(entry):
+            continue
+        tags = entry.get("tags")
+        if not isinstance(tags, list):
+            continue
+        for tag in tags:
+            pair = _approved_form_pair(entry["corrected"], tag)
+            if pair is None:
+                continue
+            source_word, target = pair
+            approved_forms.setdefault(source_word, set()).add(target)
+    return approved_forms
+
+
 def rebuild_manual_caches(project):
-    """Rebuild known words and ranker training texts from the current records."""
+    """Rebuild known words, approved forms, and ranker training texts."""
     known_words = set()
     tagged_texts = []
     for entry in project.tagged_data:
@@ -170,11 +288,19 @@ def rebuild_manual_caches(project):
         known_words.update(extract_words(corrected))
         tagged_texts.append(strip_tags(corrected))
 
+    approved_forms = _approved_form_caches(project.tagged_data)
+
     if getattr(project, "known_words", None) is None:
         project.known_words = known_words
     else:
         project.known_words.clear()
         project.known_words.update(known_words)
+
+    if getattr(project, "approved_forms", None) is None:
+        project.approved_forms = approved_forms
+    else:
+        project.approved_forms.clear()
+        project.approved_forms.update(approved_forms)
     project.ranker._tagged_texts = tagged_texts
 
 
@@ -267,6 +393,7 @@ class ManualCorpusStore:
             )
 
     def upsert(self, entry):
+        entry = normalize_manual_entry_tags(entry)
         source = entry.get("source") if isinstance(entry, dict) else None
         key = require_identity_key(source)
         if is_approved_entry(entry) and key not in import_identity_keys(self.project):

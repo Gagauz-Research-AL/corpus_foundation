@@ -91,7 +91,12 @@ except Exception:
 import backlog as text_tagger_backlog
 import server as text_tagger_server
 
-from ranker_server_files import dispatch, handlers, manual_corpus, tag_candidates
+from ranker_server_files import (
+    dispatch,
+    handlers,
+    manual_corpus,
+    proper_name_bank,
+)
 
 
 RAW_TEXT = "AAA-BBB xxx http://example.com/x"
@@ -235,10 +240,12 @@ class EndToEndAlignmentTests(unittest.TestCase):
         )
         self.addCleanup(project.manual_corpus.close)
         project.base = str(Path(manual_path).parent)
-        project.tag_transitions = tag_candidates.TagTransitionBank(
-            Path(str(manual_path) + ".transitions.sqlite3"),
+        project.validated_proper_names_bank = (
+            proper_name_bank.ValidatedProperNameBank(
+                Path(str(manual_path) + ".proper_names.sqlite3"),
+            )
         )
-        project.tag_transitions.initialize()
+        project.validated_proper_names_bank.initialize()
         registry = _FakeRegistry(project)
         with mock.patch.object(handlers, "project_registry", registry), \
                 mock.patch.object(handlers, "schedule_async_dispatch"), \
@@ -323,7 +330,13 @@ class EndToEndAlignmentTests(unittest.TestCase):
                 "sentence_index": SENTENCE_INDEX,
                 "total_sentences": TOTAL_SENTENCES,
             })
-            self.assertEqual(entry["tags"], surviving_tags)
+            self.assertEqual(
+                entry["tags"],
+                [
+                    {key: value for key, value in tag.items() if key != "original"}
+                    for tag in surviving_tags
+                ],
+            )
             self.assertEqual(
                 {tag["type"] for tag in entry["tags"]},
                 {"hyphenised", "romanism", "proper-name", "url"},
@@ -429,18 +442,10 @@ class EndToEndAlignmentTests(unittest.TestCase):
             manual_path = Path(tmp) / "manual_approved.json"
             project, _ = self._handle_webhook(payload, manual_path)
 
-            self.assertEqual(
-                [
-                    row["target_word"]
-                    for row in project.tag_transitions.lookup(
-                        {"hyphenised"}, raw_text,
-                    )
-                ],
-                [final_text],
-            )
+            self.assertIn(final_text, project.known_words)
 
             dispatch_project = fake_project_from_job(dispatch_task)
-            dispatch_project.tag_transitions = project.tag_transitions
+            dispatch_project.known_words = project.known_words
             ls_tasks = dispatch.build_ls_tasks(
                 dispatch_project,
                 [{"idx": 0, "score": 1.0}],
@@ -459,6 +464,59 @@ class EndToEndAlignmentTests(unittest.TestCase):
             (0, len(final_text)),
         )
         self.assertIn(raw_text, auto_tag["candidates"])
+
+
+    def test_end_to_end_approved_hyphenated_form_auto_tags_future_occurrence(self):
+        raw_text = "Gagauz-Eli"
+        task = make_task()
+        task["data"]["raw_text"] = raw_text
+        task["data"]["original"] = raw_text
+        task["data"]["tags"] = [{
+            "left_pos": 0,
+            "right_pos": len(raw_text),
+            "type": "hyphenised",
+            "candidates": [],
+        }]
+        dispatch_task = json.loads(json.dumps(task))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = text_tagger_backlog.JsonBacklogRepository(
+                Path(tmp) / "backlog.json",
+            )
+            result = repo.add_tasks([task])
+            job_id = result["task_ids"][0]
+            repo.update_tags(job_id, [{
+                "left_pos": 0,
+                "right_pos": len(raw_text),
+                "type": "hyphenised",
+                "candidates": [],
+                "source_word": raw_text,
+            }], text=raw_text)
+            job = repo.get_job(job_id)
+            payload = text_tagger_server.build_webhook_payload(job, raw_text)
+
+            manual_path = Path(tmp) / "manual_approved.json"
+            project, _ = self._handle_webhook(payload, manual_path)
+
+            self.assertEqual(
+                project.approved_forms,
+                {"gagauz-eli": {raw_text}},
+            )
+
+            dispatch_project = fake_project_from_job(dispatch_task)
+            dispatch_project.approved_forms = project.approved_forms
+            ls_tasks = dispatch.build_ls_tasks(
+                dispatch_project,
+                [{"idx": 0, "score": 1.0}],
+            )
+
+        data = ls_tasks[0]["data"]
+        self.assertEqual(data["raw_text"], raw_text)
+        self.assertEqual(data["original"], raw_text)
+        self.assertNotIn("autocorrected_by_ranker", data)
+        self.assertEqual(len(data["tags"]), 1)
+        self.assertEqual(data["tags"][0]["type"], "hyphenised-auto-ranker")
+        self.assertEqual(data["tags"][0]["source_word"], raw_text)
 
 
 if __name__ == "__main__":

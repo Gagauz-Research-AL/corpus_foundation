@@ -24,7 +24,8 @@ from ranker_server_files.manual_corpus import (
     validate_approved_entries,
 )
 from ranker_server_files.manual_corpus_sqlite import ManualCorpusRepository
-from ranker_server_files.tag_candidates import TagTransitionBank, validate_task_data
+from ranker_server_files.proper_name_bank import ValidatedProperNameBank
+from ranker_server_files.tag_candidates import validate_task_data
 
 logger = logging.getLogger(__name__)
 if not logger.handlers:
@@ -42,10 +43,12 @@ class ProjectState:
         self.manual_db_path = os.path.join(self.base, "manual_corpus.sqlite3")
         self.models_dir = os.path.join(self.base, "models")
         self.dispatch_db_path = os.path.join(self.base, "dispatch.sqlite3")
-        self.tag_transitions_path = os.path.join(
-            self.base, "tag_transitions.sqlite3",
+        self.validated_proper_names_path = os.path.join(
+            self.base, "validated_proper_names.sqlite3",
         )
-        self.tag_transitions = TagTransitionBank(self.tag_transitions_path)
+        self.validated_proper_names_bank = ValidatedProperNameBank(
+            self.validated_proper_names_path,
+        )
 
         self.config = {
             "ls_project_id": None,
@@ -55,6 +58,8 @@ class ProjectState:
         }
         self.ranker = None
         self.known_words = set()
+        self.approved_forms = {}
+        self.validated_proper_names = set()
         self.tagged_data = []
         self.annotated_ids = set()
         self._sentences = []
@@ -303,7 +308,10 @@ class ProjectRegistry:
         )
         register_atexit_flush(project.manual_corpus)
 
-        project.tag_transitions.initialize()
+        project.validated_proper_names_bank.initialize()
+        project.validated_proper_names = (
+            project.validated_proper_names_bank.load_names()
+        )
         project.initialize_dispatch_state()
         from ranker_server_files.dispatch import start_retry_loop
         start_retry_loop(project)
