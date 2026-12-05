@@ -2,7 +2,7 @@ import re
 import json
 import requests
 from enum import Enum
-import sentencepiece as spm
+# import sentencepiece as spm
 import math
 
 
@@ -80,7 +80,7 @@ def _build_probability_graph():
     text_accumulator = ""
     candidate_pattern = re.compile(r'<candidate>.*?</candidate>')
     #load corpus
-    with open("deromanised_corpus.json", "r", encoding='utf-8') as file:
+    with open("../initial_etl_raw_corpus/deromanised_corpus.json", "r", encoding='utf-8') as file:
       js_data = json.load(file)
       for file_entry in js_data["files"]:
         for page in file_entry["pages"]:

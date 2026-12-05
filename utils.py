@@ -34,10 +34,10 @@ def load_chars_whitelist(file_path) -> set:
 
 def load_all_configs() -> dict:
     return {
-        'allowed_patterns': load_patterns_file('extract_text_files/allowed_patterns.txt'),
-        'not_allowed_patterns': load_patterns_file('extract_text_files/not_allowed_patterns.txt'),
-        'transformations': _read_file_lines('extract_text_files/transformations.txt'),
-        'allowed_chars': load_chars_whitelist('extract_text_files/allowed_chars.txt')
+        'allowed_patterns': load_patterns_file('initial_etl_raw_corpus/extract_text_files/allowed_patterns.txt'),
+        'not_allowed_patterns': load_patterns_file('initial_etl_raw_corpus/extract_text_files/not_allowed_patterns.txt'),
+        'transformations': _read_file_lines('initial_etl_raw_corpus/extract_text_files/transformations.txt'),
+        'allowed_chars': load_chars_whitelist('initial_etl_raw_corpus/extract_text_files/allowed_chars.txt')
     }
 
 

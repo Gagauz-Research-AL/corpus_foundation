@@ -58,9 +58,9 @@ and verified on 2026-12-02. §55 (batch-scoped hero “Tag types under review”
 fix) is implemented and verified on 2026-12-02. §49 (text-tagger SQLite backlog)
 is implemented and verified on 2026-12-02. §56 (dictionary-based `new-word`
 informativity tag, the first §29 + §32 iteration) is implemented and verified on
-2026-12-05; it replaces the earlier `high-perplexity` iteration. The parent suite
-now passes 258 tests (1 skipped), the text-tagger suite passes 97 tests, and all
-Node logic tests pass. Remaining work is the downstream backlog: §24, §34, §42
+2026-12-05; it replaces the earlier `high-perplexity` iteration. Committed in
+parent `29dff16` and text-tagger `a2f8a90`. The parent suite now passes 258 tests
+(1 skipped), the text-tagger suite passes 97 tests, and all Node logic tests pass. Remaining work is the downstream backlog: §24, §34, §42
 follow-ups, and §20 last. §29 and §32 are implemented by §56. §30's memory-only
 retrain marker is accepted residual risk because small batches make restart
 retraining cheap. No next feature is selected yet; §20 remains deliberately
@@ -1412,15 +1412,13 @@ After each stage, report:
   annotation tags through the required `drop_on_send` list in `tag_rules.json`.
   Tag rules now fail fast when the config is missing, malformed, or missing
   either `action_required` or `drop_on_send`. Parent suite: 258 tests OK
-  (1 skipped); text-tagger: 97 tests OK; Node logic tests pass. No Docker run
-  and no commit made.
+  (1 skipped); text-tagger: 97 tests OK; Node logic tests pass. No Docker run.
+  Committed in parent `29dff16` and text-tagger `a2f8a90`.
 - §20 optional Basic authentication is deliberately deferred to the end.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
-- Parent `text-tagger` gitlink is still at `08e1925` (`AD`) and was not updated.
-  Text-tagger HEAD is `c78e67f`, with the §49 changes uncommitted in its working
-  tree. Update the gitlink deliberately if the parent should pin a new
-  text-tagger revision.
+- Parent no longer tracks a `text-tagger` gitlink in the current tree. Text-tagger
+  is a separate repository; §56 is committed there at `a2f8a90`.
 - Sections 20-38 are retained as an appendix (future/backlog), not core scope.
 
 ## 19. URL/email/phone tagging (implemented)

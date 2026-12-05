@@ -79,7 +79,7 @@ def main():
     Registry file is READ-ONLY output - doesn't influence execution.
     """
     directory = './raw_pdfs'
-    registry_file_path = './registry.json'
+    registry_file_path = 'registry.json'
     skip_file_path = './skip.json'
     text_threshold = 300
     

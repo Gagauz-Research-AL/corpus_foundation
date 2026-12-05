@@ -41,7 +41,7 @@ def save_json(path, data):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 def main():
-    input_file = "deromanised_corpus.json"
+    input_file = "initial_etl_raw_corpus/deromanised_corpus.json"
     output_file = "manual_tagged_corpus.json"
 
     ranker = SentenceRanker(input_file)#, limit_first_file=True)
