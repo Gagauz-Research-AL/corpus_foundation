@@ -285,7 +285,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             # 2. Import into text-tagger's backlog and verify overlaps survive.
-            repo = text_tagger_backlog.JsonBacklogRepository(Path(tmp) / "backlog.json")
+            repo = text_tagger_backlog.SqliteBacklogRepository(Path(tmp) / "backlog.sqlite3")
             result = repo.add_tasks([task])
             self.assertEqual(result["task_count"], 1)
             job = repo.get_job(result["task_ids"][0])
@@ -442,8 +442,8 @@ class EndToEndAlignmentTests(unittest.TestCase):
         dispatch_task = json.loads(json.dumps(task))
 
         with tempfile.TemporaryDirectory() as tmp:
-            repo = text_tagger_backlog.JsonBacklogRepository(
-                Path(tmp) / "backlog.json",
+            repo = text_tagger_backlog.SqliteBacklogRepository(
+                Path(tmp) / "backlog.sqlite3",
             )
             result = repo.add_tasks([task])
             job_id = result["task_ids"][0]
@@ -500,8 +500,8 @@ class EndToEndAlignmentTests(unittest.TestCase):
         dispatch_task = json.loads(json.dumps(task))
 
         with tempfile.TemporaryDirectory() as tmp:
-            repo = text_tagger_backlog.JsonBacklogRepository(
-                Path(tmp) / "backlog.json",
+            repo = text_tagger_backlog.SqliteBacklogRepository(
+                Path(tmp) / "backlog.sqlite3",
             )
             result = repo.add_tasks([task])
             job_id = result["task_ids"][0]

@@ -1,8 +1,16 @@
 import logging
+import re
 import threading
 
 from tagger_files.scorer import novelty_fallback_score
-from tagger_files.utils import extract_words, strip_tags
+from tagger_files.utils import (
+    ATOMIC_LM_TOKENS,
+    _looks_like_url_or_code,
+    _split_outer_punctuation,
+    extract_words,
+    is_numeric_token,
+    strip_tags,
+)
 
 from ranker_server_files.config import DEFAULT_BATCH_SIZE
 from ranker_server_files.dispatch_tx import FAIL, IN_PROGRESS, SourceIdentity
@@ -367,7 +375,64 @@ def _apply_known_word_rewrites(project, text, tags):
     return new_text, rewritten_tags, new_text != text
 
 
+NEW_WORD_TAG_TYPE = "new-word"
+
+
+def _overlaps_existing_tag(tags, left_pos, right_pos):
+    for tag in tags:
+        tag_left = tag.get("left_pos")
+        tag_right = tag.get("right_pos")
+        if not isinstance(tag_left, int) or not isinstance(tag_right, int):
+            continue
+        if left_pos < tag_right and right_pos > tag_left:
+            return True
+    return False
+
+
+def _new_word_tags(project, text, tags):
+    """Build new-word tags for words absent from the approved dictionary."""
+    known_words = getattr(project, "known_words", None) or set()
+    if not known_words:
+        return []
+
+    new_tags = []
+    for match in re.finditer(r"\S+", text):
+        raw_token = match.group(0)
+        prefix, word, _ = _split_outer_punctuation(raw_token)
+        if not word:
+            continue
+        if any(item in raw_token for item in ATOMIC_LM_TOKENS):
+            continue
+        if _looks_like_url_or_code(raw_token) or _looks_like_url_or_code(word):
+            continue
+        if is_numeric_token(raw_token) or is_numeric_token(word):
+            continue
+        if word.lower() in known_words:
+            continue
+
+        left_pos = match.start() + len(prefix)
+        right_pos = left_pos + len(word)
+        if _overlaps_existing_tag(tags, left_pos, right_pos):
+            continue
+        new_tags.append({
+            "left_pos": left_pos,
+            "right_pos": right_pos,
+            "type": NEW_WORD_TAG_TYPE,
+            "source_word": word,
+            "original": word,
+            "candidates": [],
+        })
+    return new_tags
+
+
 def build_ls_tasks(project, batch):
+    known_word_count = len(getattr(project, "known_words", None) or set())
+    if not known_word_count:
+        logger.info(
+            "[%s] new-word skipped: known_words=0",
+            getattr(project, "name", "?"),
+        )
+    new_word_count = 0
     ls_tasks = []
     for entry in batch:
         s = project._sentences[entry["idx"]]
@@ -387,6 +452,9 @@ def build_ls_tasks(project, batch):
         rewritten_text, tags, autocorrected = _apply_known_word_rewrites(
             project, s["text"], tags,
         )
+        new_word_tags = _new_word_tags(project, rewritten_text, tags)
+        new_word_count += len(new_word_tags)
+        tags.extend(new_word_tags)
         data['tags'] = tags
         data['original'] = s["text"]
         data['raw_text'] = rewritten_text
@@ -407,6 +475,11 @@ def build_ls_tasks(project, batch):
                 'model_version': 'ranker_v1',
             }],
         })
+    if known_word_count:
+        logger.info(
+            "[%s] new-word: count=%d known_words=%d",
+            getattr(project, "name", "?"), new_word_count, known_word_count,
+        )
     return ls_tasks
 
 

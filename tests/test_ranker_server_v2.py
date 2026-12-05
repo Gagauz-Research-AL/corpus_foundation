@@ -267,6 +267,67 @@ class LoadOrCreateTests(unittest.TestCase):
         self.assertEqual(sentences[2]["text"], "Üçüncü.")
         self.assertEqual(sentences[2]["data"], tasks[3]["data"])
 
+    def test_load_skips_duplicate_raw_text_and_renumbers(self):
+        tasks = [
+            {
+                "data": {
+                    "raw_text": "Ana Sözü bir.",
+                    "file_name": "book.pdf",
+                    "sentence_index": 1,
+                }
+            },
+            {
+                "data": {
+                    "raw_text": "  Ana Sözü bir.  ",
+                    "file_name": "other.pdf",
+                    "sentence_index": 2,
+                }
+            },
+            {
+                "data": {
+                    "raw_text": "İkinci cümle.",
+                    "file_name": "book.pdf",
+                    "sentence_index": 3,
+                }
+            },
+            {
+                "data": {
+                    "raw_text": "   ",
+                    "file_name": "book.pdf",
+                    "sentence_index": 4,
+                }
+            },
+            {
+                "data": {
+                    "raw_text": "İkinci cümle.",
+                    "file_name": "other.pdf",
+                    "sentence_index": 5,
+                }
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp):
+                with mock.patch.object(project, "SentenceRanker", _FakeRanker):
+                    loaded = project.ProjectRegistry().load_or_create("Demo")
+
+        sentences = loaded._sentences
+        self.assertEqual(len(sentences), 2)
+        self.assertEqual(sentences[0]["index"], 0)
+        self.assertEqual(sentences[0]["text"], "Ana Sözü bir.")
+        self.assertEqual(sentences[0]["file_name"], "book.pdf")
+        self.assertEqual(sentences[0]["sentence_index"], 1)
+        self.assertEqual(sentences[1]["index"], 1)
+        self.assertEqual(sentences[1]["text"], "İkinci cümle.")
+        self.assertEqual(sentences[1]["file_name"], "book.pdf")
+        self.assertEqual(sentences[1]["sentence_index"], 3)
+
     def test_load_rejects_legacy_underlines(self):
         tasks = [{"data": {
             "raw_text": "İkinci cümle.",
@@ -1194,6 +1255,7 @@ class BuildLsTasksTests(unittest.TestCase):
                 "deromanised-auto-ranker",
                 "dehyphenised-auto-ranker",
                 "proper-term",
+                "new-word",
             ],
         )
         later_tag = next(
@@ -1446,6 +1508,158 @@ class BuildLsTasksTests(unittest.TestCase):
                 dispatch.build_ls_tasks(
                     fake_project, [{"idx": 0, "score": 1.0}],
                 )
+
+
+class NewWordTagTests(unittest.TestCase):
+    def _project(self, text, known_words=(), tags=None):
+        sentence = {
+            "index": 0,
+            "text": text,
+            "file_name": "book.pdf",
+            "relative_path": "",
+            "page_nr": 0,
+            "sentence_index": 1,
+            "total": 1,
+            "data": {"raw_text": text, "tags": list(tags or [])},
+        }
+        return types.SimpleNamespace(
+            name="Demo",
+            known_words=set(known_words),
+            approved_forms={},
+            validated_proper_names=set(),
+            _sentences=[sentence],
+        )
+
+    @staticmethod
+    def _build(project):
+        return dispatch.build_ls_tasks(
+            project, [{"idx": 0, "score": 1.0}],
+        )[0]["data"]
+
+    def _tags(self, project):
+        return [
+            tag for tag in self._build(project)["tags"]
+            if tag["type"] == "new-word"
+        ]
+
+    def test_empty_dictionary_emits_no_new_word_tags(self):
+        project = self._project("alpha beta", known_words=())
+
+        self.assertEqual(self._tags(project), [])
+
+    def test_known_words_are_skipped_case_insensitively(self):
+        project = self._project(
+            "Known known Başka unknown",
+            known_words={"known", "başka"},
+        )
+
+        tags = self._tags(project)
+
+        self.assertEqual(
+            [(tag["source_word"], tag["left_pos"], tag["right_pos"])
+             for tag in tags],
+            [("unknown", 18, 25)],
+        )
+
+    def test_offsets_follow_punctuation_and_known_word_rewrites(self):
+        text = "Ședin-ța, unknown."
+        source_tags = [
+            _canonical_tag(text, "Ședin-ța", "hyphenised"),
+            _canonical_tag(text, "Ședin-ța", "romanism"),
+        ]
+        project = self._project(
+            text,
+            known_words={"şedinţa"},
+            tags=source_tags,
+        )
+
+        data = self._build(project)
+
+        self.assertEqual(data["raw_text"], "Şedinţa, unknown.")
+        self.assertEqual(
+            [(tag["left_pos"], tag["right_pos"], tag["source_word"])
+             for tag in data["tags"] if tag["type"] == "new-word"],
+            [(9, 16, "unknown")],
+        )
+        self.assertEqual(
+            {tag["type"] for tag in data["tags"]},
+            {
+                "deromanised-auto-ranker",
+                "dehyphenised-auto-ranker",
+                "new-word",
+            },
+        )
+        self.assertNotIn("new-word", {tag["type"] for tag in source_tags})
+
+    def test_any_overlapping_existing_tag_suppresses_new_word(self):
+        text = "one two three"
+        two_left = text.index("two")
+        cases = (
+            ("exact", [
+                _canonical_tag(text, "one", "spelling"),
+            ], [("two", 4, 7), ("three", 8, 13)]),
+            ("partial", [{
+                "left_pos": two_left + 1,
+                "right_pos": two_left + 4,
+                "type": "spelling",
+                "candidates": [],
+            }], [("one", 0, 3), ("three", 8, 13)]),
+            ("multiword", [{
+                "left_pos": 0,
+                "right_pos": text.index("three") - 1,
+                "type": "proper-term",
+                "candidates": [],
+            }], [("three", 8, 13)]),
+        )
+        for name, tags, expected in cases:
+            with self.subTest(name=name):
+                project = self._project(
+                    text,
+                    known_words={"known"},
+                    tags=tags,
+                )
+                actual = [
+                    (tag["source_word"], tag["left_pos"], tag["right_pos"])
+                    for tag in self._tags(project)
+                ]
+                self.assertEqual(actual, expected)
+
+    def test_every_eligible_occurrence_is_tagged(self):
+        project = self._project(
+            "new new known new",
+            known_words={"known"},
+        )
+
+        tags = self._tags(project)
+
+        self.assertEqual(
+            [(tag["source_word"], tag["left_pos"], tag["right_pos"])
+             for tag in tags],
+            [("new", 0, 3), ("new", 4, 7), ("new", 14, 17)],
+        )
+
+    def test_skips_numbers_urls_punctuation_and_placeholders(self):
+        project = self._project(
+            "1615 http://a.b ... 数 missing",
+            known_words={"known"},
+        )
+
+        tags = self._tags(project)
+
+        self.assertEqual(
+            [tag["source_word"] for tag in tags], ["missing"],
+        )
+
+    def test_does_not_require_ranker_or_training(self):
+        project = self._project(
+            "known new",
+            known_words={"known"},
+        )
+        self.assertFalse(hasattr(project, "ranker"))
+
+        tags = self._tags(project)
+
+        self.assertEqual([tag["source_word"] for tag in tags], ["new"])
 
 
 def _sentence(file_name, relative_path, page_nr, sentence_index):

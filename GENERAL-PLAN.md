@@ -52,11 +52,19 @@ the parent suite passed 233 tests (1 skipped), the text-tagger suite passed 81
 tests, and all Node logic tests passed. §54 (approved-form memory and auto-ranker
 source replacement) is implemented and verified on 2026-12-02; it supersedes §53's
 additive source-tag behaviour. §50 (manual-corpus export as JSONL) is implemented
-and verified on 2026-12-02. The parent suite now passes 250 tests (1 skipped), the
-text-tagger suite passes 83 tests, and all Node logic tests pass. Remaining work is
-the downstream backlog: §20, §24, §27, §29, §30 residual risk, §32, §34, §41
-follow-up, §42 follow-ups, and §49. Section 15 records the resolved OPEN
-decisions.
+and verified on 2026-12-02. The §41 score-persistence follow-up is implemented and
+verified on 2026-12-02. §27 (dynamic Guide-footer tag color legend) is implemented
+and verified on 2026-12-02. §55 (batch-scoped hero “Tag types under review” bug
+fix) is implemented and verified on 2026-12-02. §49 (text-tagger SQLite backlog)
+is implemented and verified on 2026-12-02. §56 (dictionary-based `new-word`
+informativity tag, the first §29 + §32 iteration) is implemented and verified on
+2026-12-05; it replaces the earlier `high-perplexity` iteration. The parent suite
+now passes 258 tests (1 skipped), the text-tagger suite passes 97 tests, and all
+Node logic tests pass. Remaining work is the downstream backlog: §24, §34, §42
+follow-ups, and §20 last. §29 and §32 are implemented by §56. §30's memory-only
+retrain marker is accepted residual risk because small batches make restart
+retraining cheap. No next feature is selected yet; §20 remains deliberately
+last. Section 15 records the resolved OPEN decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
 This file is the permanent progress ledger.
@@ -1207,9 +1215,9 @@ After each stage, report:
   end). Internal caret/selection changes clear the box as before; clearing the
   selection clears it. No ranker or persistence changes. Committed in
   text-tagger `10f0c89` and confirmed by the user on 2026-11-26.
-- §32-§36 were recorded as backlog on 2026-11-26. §36 is now implemented; §32-§34
-  remain proposed (low-probability/new-word tags, async ranker sorting, a
-  floating first candidate); §35 is implemented and verified.
+- §32-§36 were recorded as backlog on 2026-11-26. §32 is now implemented in the
+  §56 `new-word` iteration; §33 is implemented, §34 remains proposed
+  (floating first candidate), and §35 is implemented and verified.
 - §36/§38 parent implementation is committed in `c3932ec`; §37/§38 text-tagger
   implementation is committed in `ffebaa1`; user confirmed the behavior on
   2026-11-27.
@@ -1307,7 +1315,8 @@ After each stage, report:
 - Text-tagger Docker persistence fixed on 2026-12-02: image defaults to
   `BACKLOG_FILE=/data/backlog.json` with a `/data` volume; `RUN.bat` mounts the
   named `text-tagger-data` volume; docs warn that `docker compose down -v` deletes
-  stored data; startup logs the resolved backlog path.
+  stored data; startup logs the resolved backlog path. Superseded by §49
+  (`BACKLOG_DB=/data/backlog.sqlite3` and SQLite persistence).
 - §53 decisions added on 2026-12-02: persist `proper-term` in the existing
   exact-case `validated_proper_names` table with no schema change; the incoming
   type selects `proper-term-validated`; use the same hyphen/deromanise
@@ -1347,11 +1356,71 @@ After each stage, report:
   download, and row-order/empty-payload coverage. Parent suite: 250 tests OK
   (1 skipped); text-tagger: 83 tests OK; Node logic tests pass. No schema
   migration, no ETL change, and no commit made.
+- §41 follow-up decisions added on 2026-12-02: persist refreshed `/predict`
+  scores in text-tagger only when an existing first prediction is present;
+  empty/malformed predictions stay unchanged with no synthetic prediction;
+  save only on score change; do not bump `version` or `updated_at`.
+- §41 follow-up implemented and verified on 2026-12-02: `update_score()` writes
+  only `predictions[0].score`, rejects invalid/non-finite scores, and persists
+  before `/api/score/<id>` returns. Parent suite: 250 tests OK (1 skipped);
+  text-tagger: 88 tests OK; Node logic tests pass. No schema or parent runtime
+  change and no commit made.
+- §27 planning decisions added on 2026-12-02: add a dynamic Guide-footer color
+  legend from ordered `/api/ui-config` `tag_colors`, append known custom tag
+  types with existing fallback colors, preserve config order, dedupe
+  case-insensitively, and cover the pure builder in Node tests. Implementation
+  pending; text-tagger only.
+- §27 implemented and verified on 2026-12-02: `tagLegendEntries()` builds the
+  ordered configured-plus-custom legend, the Guide footer renders it as wrapping
+  color chips with fallback colors, and Node tests cover ordering, dedupe,
+  malformed entries, custom tags, and empty input. Parent suite: 250 tests OK
+  (1 skipped); text-tagger: 88 tests OK; Node logic tests pass. No schema or
+  server change and no commit made.
+- §55 implemented and verified on 2026-12-02: job summaries expose ordered unique
+  `tag_types`; the UI unions pending resident items instead of inspecting the
+  opened sentence jobs, so the hero type count is batch-scoped like `tagsLeft`.
+  Parent suite: 250 tests OK (1 skipped); text-tagger: 89 tests OK; Node logic
+  tests pass. No schema change and no commit made.
+- §49 planning decisions added on 2026-12-02: fresh-install SQLite only, no JSON
+  migration/compatibility/backup; mirror the existing JSON schema with
+  `backlog_meta(schema_version,next_id)` plus a `tasks` table whose `data` and
+  `predictions` remain JSON; keep `next_id` allocation; replace `BACKLOG_FILE`
+  with `BACKLOG_DB` everywhere. No API shape change.
+- §49 implemented and verified on 2026-12-02: `SqliteBacklogRepository` replaces
+  the JSON store while preserving repository methods, API shapes, FIFO order,
+  idempotent imports, statuses, scores, tags, logging, and pagination. SQLite
+  uses WAL, `synchronous=NORMAL`, `busy_timeout=5000`, one transaction per
+  mutation, and the existing lock. Fresh databases initialize
+  `schema_version=2`/`next_id=1`; no `backlog.json` read, migration, or backup
+  path remains. Runtime/docs use `BACKLOG_DB`; `.gitignore` covers SQLite
+  sidecars. Parent suite: 250 tests OK (1 skipped); text-tagger: 94 tests OK;
+  Node logic tests pass. No Docker run and no commit made.
+- §30 residual risk accepted on 2026-12-02: the retrain revision marker remains
+  memory-only, so it resets on restart. This is acceptable because small batches
+  make restart retraining cheap and project load always schedules an initial
+  rebuild. No persistence work is planned for §30.
+- §29 + §32 implemented via §56 on 2026-12-05 as a dictionary-based `new-word`
+  tag. The dictionary is `project.known_words`, rebuilt from approved corrected
+  text. A word is tagged only when its normalized lowercase core is absent from
+  that dictionary and no existing tag overlaps its span. An empty dictionary is
+  a no-op. Perplexity thresholds, model readiness, caching, and `/predict`
+  changes are not part of this implementation.
+- §56 implementation: `dispatch.py` appends `new-word` tags after known-word
+  rewrites, skips numbers, URLs/code-like tokens, punctuation-only tokens, and
+  placeholders, and logs the per-dispatch count plus dictionary size.
+  Text-tagger stores and displays the tag but drops it from webhook task and
+  annotation tags through the required `drop_on_send` list in `tag_rules.json`.
+  Tag rules now fail fast when the config is missing, malformed, or missing
+  either `action_required` or `drop_on_send`. Parent suite: 258 tests OK
+  (1 skipped); text-tagger: 97 tests OK; Node logic tests pass. No Docker run
+  and no commit made.
+- §20 optional Basic authentication is deliberately deferred to the end.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
-- Parent `text-tagger` gitlink is still at `08e1925` (`AD`) and was not updated;
-  text-tagger HEAD is `5646f2b`. Update the gitlink deliberately if the parent
-  should pin the new text-tagger revision.
+- Parent `text-tagger` gitlink is still at `08e1925` (`AD`) and was not updated.
+  Text-tagger HEAD is `c78e67f`, with the §49 changes uncommitted in its working
+  tree. Update the gitlink deliberately if the parent should pin a new
+  text-tagger revision.
 - Sections 20-38 are retained as an appendix (future/backlog), not core scope.
 
 ## 19. URL/email/phone tagging (implemented)
@@ -1389,6 +1458,10 @@ for this repo); ranker items live in `ranker_server_files/`. Section 22.3 is the
 one implemented item here; its tests are up to date.
 
 ## 20. Basic authentication (to implement)
+
+Status: deferred to the end of the remaining backlog on 2026-12-02;
+implementation not started. Ranker-facing endpoint integration must be decided
+before auth is enabled.
 
 Add HTTP Basic Auth to the text-tagger service (and optionally the ranker server
 endpoints) before exposing it beyond a trusted network.
@@ -1584,10 +1657,46 @@ Planning decisions:
 - No text-tagger production changes are needed for this phase.
 - Phase 1 and the related Phase 2 transition bank are specified in §51.
 
-## 27. Text-tagger "useful metadata below" (rough idea; needs revisiting)
-- After the multiple tag color have been added, it would be nice to include there a color legend of tags.
-- It needs to be dynamic as to faciltiate later added tags colors.
-- Design must be consistent with curent design-language.
+## 27. Text-tagger "useful metadata below" — dynamic tag color legend (implemented)
+
+Status: implemented and verified on 2026-12-02. Text-tagger only; no server,
+ranker, or schema change.
+
+Original request:
+- After the multiple tag colors were added, include a color legend of tags in
+  the “useful metadata” area.
+- It must be dynamic to facilitate later-added tag colors.
+- Design must be consistent with the current design language.
+
+Planning decisions:
+- Put the legend in the third footer section (`03 — Guide`) as a dedicated
+  full-width row between the existing Keys/Session row and the footer bottom
+  line.
+- Build the legend from the ordered `tag_colors` returned by `/api/ui-config`.
+- Append known tag types from `/api/tag-types` that are missing from the color
+  config, using the UI's existing fallback color logic.
+- Preserve configured order; dedupe case-insensitively; ignore malformed entries.
+- Do not hard-code tag names or colors in the legend.
+- Add a pure `tagLegendEntries(tagColors, knownTagTypes)` helper in
+  `static/logic.js` so ordering, custom-tag inclusion, and deduplication are
+  covered by Node tests.
+- Render accessible wrapping chips with a decorative color dot, tag name, and
+  a count indicator using existing footer styles.
+- Responsive spacing/font-size adjustments should use the existing footer
+  breakpoints.
+
+Implementation:
+- Added `tagLegendEntries()` in `static/logic.js`, exported and covered by Node
+  tests. It preserves configured order, appends missing known tag types, dedupes
+  case-insensitively, ignores malformed entries, and uses `color: null` for
+  fallback entries.
+- Added a `legendEntries` Vue computed property and a full-width `Legend` row in
+  the `03 — Guide` footer.
+- Legend chips use the configured color or the existing `colorOf()` fallback,
+  with responsive footer styling.
+- Updated `README.md`.
+- Verified by 250 parent tests (1 skipped), 88 text-tagger tests, and all Node
+  logic tests.
 
 ## 28 Ranker-server: automatic naive deromanisation and learned transitions (expanded in §51; implemented)
 
@@ -1611,6 +1720,12 @@ Planning decisions:
   exact-case store.
 
 ## 29 Ranker-server, worth to try and introduce a new tag, purely for user/operator informativity
+
+Status: implemented via §56 on 2026-12-05. Merged into §56; the first
+iteration uses a dictionary-based `new-word` tag rather than the originally
+discussed perplexity threshold.
+
+Original request:
 - Let's think about adding a new kind of tag, to emphasize new words or words with high perplexity.
 - Known words or words with low perplexity should be excluded from this.
 
@@ -1618,7 +1733,7 @@ Planning decisions:
 - Need to check why sometime, the ranker-server, outputs training of kenlm, and user observed this when calling /predict endpoint. Need to make sure that /predict doesn't "trigger" by itself with sentence fed from /predict.
 - Need to also check that when a sentence is first approved, then rejected, that it will be deleted from the approved stences cashe inside the ranker_server.
 
-Status: partially completed on 2026-11-27.
+Status: completed on 2026-11-27; residual risk accepted on 2026-12-02.
 - `/predict` was verified to score only and never call `_train_models()`.
 - Approve→reject cache removal is handled by §36: `rebuild_manual_caches()` refreshes
   `known_words` and `ranker._tagged_texts` on every successful upsert.
@@ -1627,7 +1742,9 @@ Status: partially completed on 2026-11-27.
   updates after successful background or `START_TRAINING` training;
   `needs_retrain` is the derived stale indicator.
 - The marker is not persisted and no new retrain trigger was added. Restarting
-  may lose a pending stale indication; this was accepted as a bounded risk.
+  may lose a pending stale indication. Accepted risk: small batches make restart
+  retraining cheap, and project load always schedules an initial rebuild. No
+  persistence work planned.
 
 ## 31. Text traceability (implemented)
 
@@ -1645,8 +1762,10 @@ Original request:
 
 ## 32. Text-tagger: tags for low-probability and new words
 
-Status: proposed; needs design and thresholds. Overlaps §29 (informativity tags)
-and §35 (number normalization may change what is considered new).
+Status: implemented via §56 on 2026-12-05. Merged into §56; the first
+iteration implements the dictionary-based `new-word` tag. The §56 decision
+supersedes the old “exclude known words” wording: words present in the approved
+dictionary are skipped, while unmet words without an overlapping tag are marked.
 
 Requested wording (verbatim):
 
@@ -2169,9 +2288,20 @@ Verified by 166 passing parent tests:
 - `/predict` logs one `predict diagnostics` line with score, score mode,
   `model_phase`, known/unique word counts, novelty, novelty ratio, and
   sentence-level perplexity. Word-level perplexity remains a debug diagnostic.
-- Future backlog, not implemented: text-tagger should persist the latest
-  `/predict` score for a sentence after `/api/score/<id>`, so reloads do not
-  restore stale pre-training scores.
+- Follow-up (implemented and verified on 2026-12-02): text-tagger persists the
+  latest `/predict` score for a sentence after `/api/score/<id>`, so reloads do
+  not restore stale pre-training scores.
+  - Updates only an existing `predictions[0]` dict in `backlog.json`.
+  - Leaves the task unchanged when predictions are empty or malformed; no
+    synthetic prediction is created.
+  - Saves only when the score actually changes.
+  - Treats score refresh as derived metadata, not a review edit: it does not bump
+    `version` or `updated_at`.
+  - Persists before returning the `/api/score/<id>` response.
+  - Rejects invalid and non-finite ranker scores without mutating the backlog.
+  - No schema change and no parent runtime change.
+  - Verified by 250 parent tests (1 skipped), 88 text-tagger tests, and all Node
+    logic tests.
 
 ### Risks / verification
 
@@ -2279,7 +2409,7 @@ Decision:
 
 Implementation:
 - `/workspace/text-tagger/backlog.py`: `task_tags(task, text=None)` and
-  `JsonBacklogRepository.update_tags(..., text=None)` use the supplied text for
+  the repository's `update_tags(..., text=None)` use the supplied text for
   bounds checking and `original`.
 - `/workspace/text-tagger/server.py`: `tags_for_ranker(job, text=None)` passes
   the override; `build_webhook_payload(job, final_text)` normalizes against
@@ -2669,46 +2799,99 @@ Verification:
 - `node static/logic.test.js`: all tests passed.
 
 
-## 49. Text-tagger SQLite backlog (future, not implemented)
+## 49. Text-tagger SQLite backlog (implemented)
 
-Status: future backlog. Not implemented as part of §48.
+Status: implemented and verified on 2026-12-02. Supersedes the earlier
+“future backlog” note. Text-tagger storage only; API response shapes are
+unchanged.
 
 Goal:
 - Replace text-tagger's single `backlog.json` store with SQLite3 so normal
   reviews no longer rewrite and fsync the entire backlog file on every change.
-- Reduce HDD/SSD write amplification and make persistence scale better with a
-  large queue.
+- Reduce write amplification and make persistence scale better with a large
+  queue.
 
-Current problem:
-- `JsonBacklogRepository` atomically rewrites the whole JSON backlog for each
-  import, tag update, status change, and migration.
-- The file grows with the queue, so each review becomes progressively more
-  expensive and wears the disk more than a row-level update would.
-
-Proposed scope:
-- Add a SQLite3 repository behind the existing repository interface in
-  `/workspace/text-tagger/backlog.py`; keep API response shapes unchanged.
-- Store tasks in a `tasks` table with JSON for `data`/`predictions` where useful,
-  plus indexed `id`, `source_key`, and `status` columns.
-- Keep tags explicit in task data (or a normalized tag table if it preserves the
-  current API and ordering); do not infer tags from scores.
+Planning decisions:
+- Treat this as a technology replacement, not a design change. SQLite must mirror
+  the existing JSON schema and task shape.
+- Fresh-install behavior only:
+  - no `backlog.json` import or migration;
+  - no backward compatibility;
+  - no JSON backup or export.
+- Operators may delete existing data and reinstall; the first start creates an
+  empty SQLite database.
+- Replace `BACKLOG_FILE` with `BACKLOG_DB` everywhere, including `server.py`,
+  `Dockerfile`, `docker-compose.yml`, `RUN.bat`, and `README.md`.
+- Keep tags inside `data` JSON; do not add a normalized tag table.
+- Keep `data` and `predictions` as JSON text columns so the logical task object is
+  unchanged.
+- Preserve root metadata (`schema_version`, `next_id`) and ID allocation from
+  `next_id`; do not switch to `AUTOINCREMENT`.
 - Use one transaction per mutation, WAL mode, `synchronous=NORMAL`,
-  `busy_timeout`, and the existing lock discipline for multi-threaded requests.
+  `busy_timeout`, and the existing lock discipline.
 - Preserve idempotent imports, FIFO arrival order, status values,
-  pagination/windowing, tag normalization, and atomic durability semantics.
-- Make the DB path configurable (for example `BACKLOG_DB`); keep
-  `BACKLOG_FILE` only for explicit migration or JSON export.
-- Decide and document migration behavior for an existing `backlog.json`
-  (explicit one-time import is preferred over silently deleting or ignoring it).
-- Add optional JSON backup/export for operational safety.
-- Docker/volume docs change only when explicitly requested.
+  pagination/windowing, tag normalization, and reload behavior.
+
+SQLite schema:
+
+```sql
+CREATE TABLE backlog_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    schema_version INTEGER NOT NULL,
+    next_id INTEGER NOT NULL
+);
+
+CREATE TABLE tasks (
+    id INTEGER PRIMARY KEY,
+    source_key TEXT,
+    data TEXT NOT NULL,
+    predictions TEXT NOT NULL,
+    status TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+```
+
+- Add a unique `source_key` index where non-null and a `status` index as
+  supporting performance indexes only; they do not add logical fields.
+- `schema_version` remains `2`; `next_id` remains the source of new task IDs.
+
+Implementation outline:
+- Replace `JsonBacklogRepository` with `SqliteBacklogRepository` while keeping
+  every public method signature and return shape.
+- Remove JSON load/save, legacy migration, root task dictionary, and whole-file
+  atomic replacement code.
+- Reconstruct the same task dictionaries and job summaries from rows.
+- Implement row-level updates for status, score, tags, and review.
+- Keep the existing `RLock` for multi-threaded requests.
+- Add `BACKLOG_DB` to Docker and runtime docs; ignore SQLite and WAL sidecar
+  files in `.gitignore`.
 
 Tests:
-- Repository parity against the JSON implementation for imports, duplicates,
-  pagination, tags, status transitions, and reloads.
-- Reopen persistence and concurrent request behavior.
-- Migration from a legacy `backlog.json`.
+- Repository behavior against SQLite for imports, duplicates, pagination, tags,
+  status transitions, scores, and reloads.
+- Schema shape: `backlog_meta` stores `schema_version=2` and `next_id`; task rows
+  round-trip to the same dictionaries as before.
+- Fresh DB creation; reopen persistence; concurrent request behavior.
+- Confirmation that `backlog.json` is neither read nor required.
 - Existing text-tagger Python and Node suites remain green.
+
+Implementation record:
+- `backlog.py` now defines `SqliteBacklogRepository`; JSON load/save, migration,
+  normalization, source index, root task dictionary, and atomic replacement code
+  were removed.
+- `server.py`, `Dockerfile`, `docker-compose.yml`, `RUN.bat`, `README.md`, and
+  `integrate_with_ranker_server.md` use `BACKLOG_DB` and describe SQLite.
+- `.gitignore` ignores `*.sqlite3`, `*.sqlite3-wal`, and `*.sqlite3-shm`.
+- Text-tagger tests now use temporary SQLite paths and cover fresh schema
+  creation, metadata/`next_id`, row round-trips, reopen persistence, ignored
+  `backlog.json`, and concurrent imports. The legacy JSON migration test and
+  score no-op `_save_unlocked` assertion were removed/replaced.
+- Parent `tests/test_e2e_alignment.py` now uses `SqliteBacklogRepository` and
+  temporary `.sqlite3` paths.
+- Verification: parent 250 tests OK (1 skipped); text-tagger 94 tests OK;
+  `node static/logic.test.js` passes. Docker was not run and no commit was made.
 
 
 ## 50. Manual-corpus export as JSONL (implemented)
@@ -3490,3 +3673,137 @@ node static/logic.test.js
 - Auto tags replace source action tags, so pending counts no longer rely on
   covered suppression for newly dispatched items.
 - Existing ETL `dehyphenised-auto` remains a separate Stage 3 informational tag.
+
+## 55. Text-tagger hero “Tag types under review” batch count (implemented)
+
+Status: implemented and verified on 2026-12-02. Parent suite: 250 tests OK
+(1 skipped); text-tagger: 89 tests OK; Node logic tests pass. No schema
+migration and no commit made.
+
+Problem:
+- The hero “Tag types under review” count used the active sentence’s loaded job
+  plus cached jobs from sentences opened earlier.
+- Clicking through sentences therefore changed the count even though the batch
+  had not changed.
+- `tagsLeft` already stays batch-scoped by summing lightweight queue summaries.
+
+Fix:
+- Add `task_tag_types()`/`tag_types()` in `backlog.py`.
+- Include ordered unique `tag_types` in each `/api/jobs` summary alongside
+  `tag_count` and `action_tag_count`.
+- Include `tag_types` in the `/api/job/<id>/tags` response after normalization.
+- Store summary `tag_types` on each queue item and preserve them for carried dirty
+  items.
+- Update the active item’s `tag_types` from its loaded/edited underlines so local
+  tag edits still update the batch count.
+- Add `tagTypesFromUnderlines()` and `pendingTypeCount()` in `static/logic.js`.
+- Change the Vue `typeCount` computed property to union `tag_types` across pending
+  resident jobs, excluding approved and skipped items.
+
+Tests:
+- Backlog summaries return unique sorted tag types and ignore empty types.
+- `/api/jobs` and `/api/job/<id>/tags` expose `tag_types`.
+- Node tests cover dedupe, empty filtering, pending-only union, queue-item storage,
+  and carried-item preservation.
+- Parent suite: 250 tests OK (1 skipped).
+- Text-tagger: 89 tests OK; all Node logic tests pass.
+
+
+## 56. New-word informativity tag (implemented; replaces high-perplexity)
+
+Status: implemented and verified on 2026-12-05. Implements the first iteration
+of §29 and §32 as a dictionary-membership tag. The earlier `high-perplexity`
+threshold iteration was replaced. Auth (§20) remains deferred to the end.
+
+Goal:
+- Show operators which words are absent from the approved dictionary without
+  adding another manual/action tag.
+- Keep the implementation minimal and model-independent: no perplexity, no
+  threshold, no model readiness, and no caching.
+
+Decisions:
+- Tag type: `new-word`.
+- Dictionary: `project.known_words`, rebuilt from approved corrected sentences.
+- Known-word matching is lowercase and punctuation-normalized.
+- An empty dictionary is a no-op; no `new-word` tags are emitted.
+- A word is eligible only when no existing tag overlaps its character span.
+- Every eligible occurrence is tagged.
+- Skip numbers, URLs/code-like tokens, punctuation-only tokens, and LM
+  placeholders.
+- Store the tag as a normal text-tagger task tag, but drop it before the webhook.
+- The outbound drop list is configuration, not code: `tag_rules.json` contains
+  `drop_on_send: ["new-word"]`.
+- Do not add `new-word` to `action_required`.
+- `tag_rules.json` is required. Missing, malformed, or incomplete config fails
+  fast at startup; there are no built-in action/drop defaults.
+
+Algorithm:
+- Read `project.known_words`; if empty, emit no tags.
+- Use the final rewritten text so offsets match `raw_text`.
+- For each whitespace token, strip outer punctuation and lowercase the core.
+- Skip ineligible token classes.
+- Emit `new-word` only when the core is absent from `known_words` and no existing
+  tag overlaps the resulting span.
+
+Tag shape:
+
+```json
+{
+  "left_pos": 0,
+  "right_pos": 7,
+  "type": "new-word",
+  "source_word": "example",
+  "original": "example",
+  "candidates": []
+}
+```
+
+Implementation record (2026-12-05):
+- `ranker_server_files/dispatch.py` adds `_new_word_tags()` and calls it after
+  `_apply_known_word_rewrites()`. It logs the per-dispatch tag count and
+  dictionary size, or a skipped message when `known_words` is empty.
+- `text-tagger/tag_color_config.json` appends `new-word` last as `#8c7a5b`;
+  `DEFAULT_TAG_COLORS` mirrors it for the color-config fallback.
+- `text-tagger/server.py` removes the hardcoded informational/drop set and
+  `DEFAULT_ACTION_REQUIRED_TAGS`. `load_tag_rules()` now requires both
+  `action_required` and `drop_on_send`, validates them, and fails fast on
+  missing/invalid config. `tags_for_ranker()` filters `DROP_ON_SEND_TAGS`.
+- `/api/job`, `/api/jobs`, tag counts, tag types, and legend still display
+  `new-word`; `action_required` counting ignores it.
+- No Docker changes.
+- No caching or performance tuning.
+
+Tests:
+- Empty dictionary emits no tags.
+- Known words are skipped case-insensitively.
+- Unknown words are tagged.
+- Offsets remain correct after punctuation and known-word rewrites.
+- Exact, partial, and multiword tag overlaps suppress `new-word`.
+- Every eligible occurrence is tagged.
+- Numbers, URLs/code-like tokens, punctuation-only tokens, and placeholders are
+  skipped.
+- No ranker/training readiness is required.
+- `tag_rules.json` accepts valid multi-key config and empty lists, and fails fast
+  on missing, invalid, or incomplete config.
+- Webhook payloads exclude `new-word` from task and annotation tags.
+- Text-tagger shows the tag in underlines/tag types/legend but not action counts.
+
+Verification:
+```bash
+cd /workspace/corpus_foundation_2/corpus_foundation
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py'
+
+cd /workspace/text-tagger
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s . -p 'test_*.py'
+node static/logic.test.js
+```
+
+Observed after implementation: parent `258 tests OK (1 skipped)`; text-tagger
+`97 tests OK`; Node logic tests pass.
+
+Known assumptions:
+- The dictionary is only the approved corrected corpus, not an external
+  dictionary. Before the first approval, `known_words` is empty and no
+  `new-word` tags are emitted.
+- `new-word` is display-only and never enters the ranker manual corpus.
+- No commit is made unless explicitly requested.

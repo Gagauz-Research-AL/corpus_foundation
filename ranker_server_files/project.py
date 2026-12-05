@@ -257,12 +257,19 @@ class ProjectRegistry:
             tasks = json.load(f)
         logger.info(f"[{name}] Loading import.json: {len(tasks)} tasks found")
         skipped = 0
+        duplicates = 0
+        seen_texts = set()
         for i, task in enumerate(tasks):
             td = task.get("data", {})
             raw = td.get("raw_text", "")
-            if not raw.strip():
+            raw_key = raw.strip()
+            if not raw_key:
                 skipped += 1
                 continue
+            if raw_key in seen_texts:
+                duplicates += 1
+                continue
+            seen_texts.add(raw_key)
             validate_task_data(td, raw, {
                 "project": name,
                 "task_index": i,
@@ -283,6 +290,8 @@ class ProjectRegistry:
             })
         if skipped:
             logger.info(f"[{name}] Skipped {skipped} empty tasks from import.json")
+        if duplicates:
+            logger.info(f"[{name}] Skipped {duplicates} duplicate tasks from import.json")
         logger.info(f"[{name}] Built {len(project._sentences)} sentences from import.json")
 
         project.ranker = SentenceRanker(
