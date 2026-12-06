@@ -21,6 +21,7 @@ _TAG_TYPES = (
     'proper-term',
     'proper-name',
     'dehyphenised-auto',
+    'deromanised-auto',
     'url',
     'email',
     'phone',

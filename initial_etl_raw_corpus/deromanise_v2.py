@@ -16,7 +16,11 @@ _ROMANIAN_DIACRITICS_RE = re.compile(r'[șțȘȚ]')
 
 _MAX_EXAMPLES = 10
 
-_INFO_TAG_TYPES = {'url', 'email', 'phone'}
+_KNOWN_FALSE_ROMANIANISMS_PATH = (
+    'deromanise_files/known_false_romanianisms.txt'
+)
+
+_INFO_TAG_TYPES = {'url', 'email', 'phone', 'deromanised-auto'}
 
 
 def load_json(path):
@@ -61,6 +65,20 @@ def iter_words_with_diacritics(text):
 
 def map_romanisms(word):
     return word.translate(_ROMANIAN_TO_GAGAUZ_TABLE)
+
+
+def load_false_romanianisms(path=_KNOWN_FALSE_ROMANIANISMS_PATH):
+    """Load normalized confirmed Gagauz forms; a missing bank is empty."""
+    bank = set()
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            for raw_line in f:
+                term = raw_line.strip()
+                if term:
+                    bank.add(map_romanisms(term).casefold())
+    except FileNotFoundError:
+        return set()
+    return bank
 
 
 def _word_token_pattern(word):
@@ -190,8 +208,10 @@ def count_romanism_tags(corpus):
     return count
 
 
-def process_page(page, file_name, known_words, stats):
+def process_page(page, file_name, known_words, stats, false_romanianisms=None):
     candidates = gather_candidates(page)
+    if false_romanianisms is None:
+        false_romanianisms = set()
 
     for word in candidates:
         if not word_exists(page.get('text', ''), word):
@@ -200,6 +220,14 @@ def process_page(page, file_name, known_words, stats):
         corrected = map_romanisms(word)
         stats['checked'] += 1
         stats['case_stats'][classify_case(word)] += 1
+
+        if corrected.casefold() in false_romanianisms:
+            page['text'] = replace_word(page.get('text', ''), word, corrected)
+            retarget_tags(page, word, corrected)
+            remove_tag(page, corrected, 'romanism')
+            add_tag(page, corrected, 'deromanised-auto')
+            stats['false_romanism_found'] += 1
+            continue
 
         if corrected.lower() in known_words:
             page['text'] = replace_word(page.get('text', ''), word, corrected)
@@ -236,6 +264,7 @@ def new_stats():
         'found': 0,
         'not_found': 0,
         'romanism_tags': 0,
+        'false_romanism_found': 0,
         'case_stats': {
             'lower': 0,
             'upper': 0,
@@ -253,6 +282,8 @@ def print_summary(stats):
     print("=" * 70)
     print(f"Total checked:                 {stats['checked']}")
     print(f"Found (corrected):             {stats['found']}")
+    print(f"False-romanism bank hits:      "
+          f"{stats['false_romanism_found']}")
     print(f"Not found (tagged romanism):   {stats['not_found']}")
     print(f"romanism tags:                 {stats['romanism_tags']}")
 
@@ -278,9 +309,11 @@ def print_summary(stats):
 
 def deromanise(input_path='dehyphenised_corpus_v2.json',
                output_path='deromanised_corpus_v2.json',
-               quiet=False):
+               quiet=False,
+               bank_path=_KNOWN_FALSE_ROMANIANISMS_PATH):
     corpus = load_json(input_path)
     known_words = build_known_words(corpus)
+    false_romanianisms = load_false_romanianisms(bank_path)
 
     metadata = corpus.setdefault('metadata', {})
     metadata_stats = metadata.setdefault('stats', {})
@@ -290,12 +323,15 @@ def deromanise(input_path='dehyphenised_corpus_v2.json',
 
     if not quiet:
         print(f"Known words: {len(known_words)}")
+        print(f"False-romanism bank: {len(false_romanianisms)} terms")
         print("Processing corpus...")
 
     for file_entry in corpus.get('files', []):
         file_name = file_entry.get('file_name', '')
         for page in file_entry.get('pages', []):
-            process_page(page, file_name, known_words, stats)
+            process_page(
+                page, file_name, known_words, stats, false_romanianisms,
+            )
 
     stats['romanism_tags'] = count_romanism_tags(corpus)
 
@@ -303,6 +339,7 @@ def deromanise(input_path='dehyphenised_corpus_v2.json',
     # nothing new to correct, so rerunning the stage is idempotent.
     has_new_work = (
         stats['found'] > 0
+        or stats['false_romanism_found'] > 0
         or previous_stats is None
         or stats['not_found'] != previous_stats.get('not_found')
         or stats['romanism_tags'] != previous_stats.get('romanism_tags')
