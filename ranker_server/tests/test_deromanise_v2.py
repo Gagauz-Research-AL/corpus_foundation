@@ -26,6 +26,97 @@ class MapRomanismsTests(unittest.TestCase):
         )
 
 
+class FalseRomanianismBankTests(unittest.TestCase):
+    def test_load_missing_bank_is_safe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / 'missing.txt'
+
+            self.assertEqual(
+                deromanise_v2.load_false_romanianisms(str(missing)), set(),
+            )
+
+    def test_load_normalizes_lines_and_skips_empty_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'known_false_romanianisms.txt'
+            path.write_text(
+                'sțenariada\n\nşţenariadă\n',
+                encoding='utf-8',
+            )
+
+            self.assertEqual(
+                deromanise_v2.load_false_romanianisms(str(path)),
+                {'sţenariada', 'şţenariadă'},
+            )
+
+    def test_bank_hit_overrides_unknown_vocabulary_and_retargets_tags(self):
+        page = {
+            'page_nr': 0,
+            'text': 'sțenariada aici.',
+            'tags': [
+                {'word': 'sțenariada', 'type': 'romanism'},
+                {'word': 'sțenariada', 'type': 'proper-term'},
+            ],
+        }
+        stats = deromanise_v2.new_stats()
+
+        deromanise_v2.process_page(
+            page, 'x.pdf', set(), stats, {'sţenariada'},
+        )
+
+        self.assertEqual(page['text'], 'sţenariada aici.')
+        self.assertCountEqual(
+            page['tags'],
+            [
+                {'word': 'sţenariada', 'type': 'proper-term'},
+                {'word': 'sţenariada', 'type': 'deromanised-auto'},
+            ],
+        )
+        self.assertEqual(stats['checked'], 1)
+        self.assertEqual(stats['found'], 0)
+        self.assertEqual(stats['not_found'], 0)
+        self.assertEqual(stats['false_romanism_found'], 1)
+
+    def test_mixed_diacritic_candidate_matches_normalized_bank_key(self):
+        page = {
+            'page_nr': 0,
+            'text': 'şțenariadă, șțenariadă',
+        }
+        stats = deromanise_v2.new_stats()
+
+        deromanise_v2.process_page(
+            page, 'x.pdf', set(), stats, {'şţenariadă'},
+        )
+
+        self.assertEqual(
+            page['text'], 'şţenariadă, şţenariadă',
+        )
+        self.assertEqual(
+            page['tags'],
+            [{'word': 'şţenariadă', 'type': 'deromanised-auto'}],
+        )
+        self.assertEqual(stats['false_romanism_found'], 2)
+        self.assertEqual(stats['found'], 0)
+        self.assertEqual(stats['not_found'], 0)
+
+    def test_stale_tag_cleanup_preserves_deromanised_auto(self):
+        page = {
+            'page_nr': 0,
+            'text': 'şedinţa',
+            'tags': [
+                {'word': 'şedinţa', 'type': 'deromanised-auto'},
+            ],
+        }
+
+        deromanise_v2.process_page(
+            page, 'x.pdf', set(), deromanise_v2.new_stats(), set(),
+        )
+
+        self.assertEqual(
+            page['tags'],
+            [{'word': 'şedinţa', 'type': 'deromanised-auto'}],
+        )
+
+
 class BuildKnownWordsTests(unittest.TestCase):
     def test_strips_punctuation_and_lowercases(self):
         corpus = {
@@ -168,6 +259,54 @@ class ProcessPageTests(unittest.TestCase):
 
 
 class DeromaniseIntegrationTests(unittest.TestCase):
+    def test_false_romanism_bank_rerun_is_idempotent(self):
+        corpus = {
+            'metadata': {'unique_words_count': 0, 'stats': {}},
+            'files': [{
+                'file_name': 'x.pdf',
+                'pages': [{'page_nr': 0, 'text': 'sțenariada'}],
+            }],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            input_path = root / 'input.json'
+            output_path = root / 'output.json'
+            output2_path = root / 'output_rerun.json'
+            bank_path = root / 'known_false_romanianisms.txt'
+            input_path.write_text(
+                json.dumps(corpus, ensure_ascii=False), encoding='utf-8',
+            )
+            bank_path.write_text('sţenariada\n', encoding='utf-8')
+
+            deromanise_v2.deromanise(
+                input_path=str(input_path),
+                output_path=str(output_path),
+                bank_path=str(bank_path),
+                quiet=True,
+            )
+            deromanise_v2.deromanise(
+                input_path=str(output_path),
+                output_path=str(output2_path),
+                bank_path=str(bank_path),
+                quiet=True,
+            )
+
+            output = json.loads(output_path.read_text(encoding='utf-8'))
+            rerun = json.loads(output2_path.read_text(encoding='utf-8'))
+
+        self.assertEqual(output['files'][0]['pages'][0]['text'], 'sţenariada')
+        self.assertEqual(
+            output['files'][0]['pages'][0]['tags'],
+            [{'word': 'sţenariada', 'type': 'deromanised-auto'}],
+        )
+        stats = output['metadata']['stats']['deromanise']
+        self.assertEqual(stats['false_romanism_found'], 1)
+        self.assertEqual(rerun['files'], output['files'])
+        self.assertEqual(
+            rerun['metadata']['stats']['deromanise'], stats,
+        )
+
     def test_output_stats_and_rerun_idempotence(self):
         corpus = {
             'metadata': {'unique_words_count': 0, 'stats': {}},
@@ -211,6 +350,7 @@ class DeromaniseIntegrationTests(unittest.TestCase):
             set(stats.keys()),
             {
                 'checked', 'found', 'not_found', 'romanism_tags',
+                'false_romanism_found',
                 'case_stats', 'found_examples', 'not_found_examples',
             },
         )

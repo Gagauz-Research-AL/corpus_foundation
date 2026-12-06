@@ -13,6 +13,7 @@ from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ETL_ROOT = REPO_ROOT.parent / 'initial_etl_raw_corpus'
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -332,7 +333,7 @@ class ProcessTextTests(ExtractTextTestCase):
 class BlacklistConfigTests(unittest.TestCase):
     def test_url_email_and_tel_patterns_are_removed(self):
         content = (
-            REPO_ROOT / 'extract_text_files/not_allowed_patterns.txt'
+            ETL_ROOT / 'extract_text_files/not_allowed_patterns.txt'
         ).read_text(encoding='utf-8')
         patterns = [
             line.strip() for line in content.splitlines()

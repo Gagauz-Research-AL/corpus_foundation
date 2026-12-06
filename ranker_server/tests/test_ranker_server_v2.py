@@ -1,3 +1,4 @@
+import io
 import json
 import math
 import os
@@ -7,6 +8,7 @@ import tempfile
 import threading
 import types
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -2509,6 +2511,28 @@ def _manual_entry(corrected="Ana Sözü bir.", rejected=False,
     }
 
 
+def _tagged_entry(corrected, tags, rejected=False, sentence_index=1):
+    entry = _manual_entry(
+        corrected=corrected,
+        rejected=rejected,
+        sentence_index=sentence_index,
+    )
+    entry["tags"] = tags
+    return entry
+
+
+def _span_tag(corrected, tag_type, source_word, **extra):
+    tag = {
+        "left_pos": 0,
+        "right_pos": len(corrected),
+        "type": tag_type,
+        "candidates": [],
+        "source_word": source_word,
+    }
+    tag.update(extra)
+    return tag
+
+
 class _FakeTimer:
     def __init__(self, interval, callback):
         self.interval = interval
@@ -3111,6 +3135,149 @@ class ManualCorpusSQLiteTests(unittest.TestCase):
         self.assertEqual(Path(path).read_text(encoding="utf-8"), "")
 
 
+class ExportBankTests(unittest.TestCase):
+    def test_false_romanianisms_use_approved_corrected_span_only(self):
+        corrected = "sţenariada"
+        approved = _tagged_entry(
+            corrected,
+            [_span_tag(corrected, "romanism", "sțenariada")],
+            sentence_index=1,
+        )
+        rejected = _tagged_entry(
+            corrected,
+            [_span_tag(corrected, "romanism", "sțenariada")],
+            rejected=True,
+            sentence_index=2,
+        )
+        unchanged = _tagged_entry(
+            "sțenariada",
+            [_span_tag("sțenariada", "romanism", "sțenariada")],
+            sentence_index=3,
+        )
+        missing_source = _tagged_entry(
+            "altă-formă",
+            [{
+                "left_pos": 0,
+                "right_pos": len("altă-formă"),
+                "type": "romanism",
+                "candidates": [],
+            }],
+            sentence_index=4,
+        )
+
+        self.assertEqual(
+            manual_corpus.build_known_false_romanianisms([
+                approved, rejected, unchanged, missing_source,
+            ]),
+            ["sţenariada"],
+        )
+
+    def test_hyphenated_bank_includes_only_allowlisted_types(self):
+        allowed = [
+            "hyphenised",
+            "hyphenated-multi-variant",
+            "hyphenised-reduplication",
+            "hyphenised-auto-ranker",
+            "proper-name",
+            "proper-term",
+            "proper-name-validated",
+            "proper-term-validated",
+        ]
+        entries = []
+        for index, tag_type in enumerate(allowed):
+            corrected = f"term{index}-form"
+            entries.append(_tagged_entry(
+                corrected,
+                [_span_tag(corrected, tag_type, corrected)],
+                sentence_index=index + 1,
+            ))
+
+        excluded = [
+            ("url-term", "url"),
+            ("email-term", "email"),
+            ("phone-term", "phone"),
+            ("plainterm", "hyphenised"),
+        ]
+        for index, (corrected, tag_type) in enumerate(excluded):
+            entries.append(_tagged_entry(
+                corrected,
+                [_span_tag(corrected, tag_type, corrected)],
+                sentence_index=len(allowed) + index + 1,
+            ))
+
+        self.assertEqual(
+            manual_corpus.build_known_hyphenated_words(entries),
+            [f"term{index}-form" for index in range(len(allowed))],
+        )
+
+    def test_hyphenated_bank_dedupes_casefold_and_preserves_first(self):
+        first = _tagged_entry(
+            "Ana-Sözü",
+            [_span_tag("Ana-Sözü", "proper-term", "Ana-Sözü")],
+            sentence_index=1,
+        )
+        duplicate = _tagged_entry(
+            "ana-sözü",
+            [_span_tag("ana-sözü", "hyphenised", "ana-sözü")],
+            sentence_index=2,
+        )
+        later = _tagged_entry(
+            "Zeta-Form",
+            [_span_tag("Zeta-Form", "hyphenised", "Zeta-Form")],
+            sentence_index=3,
+        )
+
+        self.assertEqual(
+            manual_corpus.build_known_hyphenated_words([
+                later, first, duplicate,
+            ]),
+            ["Ana-Sözü", "Zeta-Form"],
+        )
+
+    def test_bank_extraction_skips_empty_and_invalid_spans(self):
+        entries = [
+            _tagged_entry("No tags", None, sentence_index=1),
+            _tagged_entry("No tags", [], sentence_index=2),
+            _tagged_entry(
+                "Bad span",
+                [{
+                    "left_pos": -1,
+                    "right_pos": 3,
+                    "type": "hyphenised",
+                    "source_word": "x-y",
+                }],
+                sentence_index=3,
+            ),
+            _tagged_entry(
+                "Bad span",
+                [{
+                    "left_pos": 0,
+                    "right_pos": 999,
+                    "type": "romanism",
+                    "source_word": "x-y",
+                }],
+                sentence_index=4,
+            ),
+            _tagged_entry(
+                "Bad span",
+                [{
+                    "left_pos": 0,
+                    "right_pos": 3,
+                    "type": "romanism",
+                    "source_word": "",
+                }],
+                sentence_index=5,
+            ),
+        ]
+
+        self.assertEqual(
+            manual_corpus.build_known_hyphenated_words(entries), [],
+        )
+        self.assertEqual(
+            manual_corpus.build_known_false_romanianisms(entries), [],
+        )
+
+
 class _LookupRegistry:
     def __init__(self, project):
         self.project = project
@@ -3135,29 +3302,65 @@ class ExportEndpointTests(unittest.TestCase):
         self.addCleanup(self.project.manual_corpus.close)
         self.registry = _LookupRegistry(self.project)
 
-    def test_export_returns_raw_jsonl_with_metadata_headers(self):
-        self.project.manual_corpus.upsert(_manual_entry(corrected="Export me."))
+    def test_export_returns_zip_bundle_with_metadata_headers(self):
+        corrected = "sţenariada Ana-Sözü"
+        start = corrected.index("Ana-Sözü")
+        approved = _tagged_entry(
+            corrected,
+            [
+                _span_tag(
+                    "sţenariada", "romanism", "sțenariada",
+                ),
+                {
+                    "left_pos": start,
+                    "right_pos": start + len("Ana-Sözü"),
+                    "type": "proper-term",
+                    "candidates": [],
+                    "source_word": "Ana-Sözü",
+                },
+            ],
+            sentence_index=1,
+        )
+        rejected = _manual_entry(
+            corrected="Respins-ţ", rejected=True, sentence_index=2,
+        )
+        self.project.manual_corpus.upsert(approved)
+        self.project.manual_corpus.upsert(rejected)
 
         with mock.patch.object(handlers, "project_registry", self.registry):
             response = handlers.handle_export(1)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            response.content_type, "application/x-ndjson; charset=utf-8",
-        )
+        self.assertEqual(response.content_type, "application/zip")
         self.assertEqual(
             response.headers["Content-Disposition"],
-            'attachment; filename="manual_tagged_corpus.jsonl"',
+            'attachment; filename="manual_corpus_export.zip"',
         )
-        self.assertEqual(response.headers["X-Export-Count"], "1")
+        self.assertEqual(response.headers["X-Export-Count"], "2")
+
+        with zipfile.ZipFile(io.BytesIO(response.get_data())) as bundle:
+            self.assertEqual(
+                set(bundle.namelist()),
+                {
+                    "manual_tagged_corpus.jsonl",
+                    "known_hyphenated_words.txt",
+                    "known_false_romanianisms.txt",
+                },
+            )
+            jsonl_payload = bundle.read("manual_tagged_corpus.jsonl")
+            hyphenated = bundle.read("known_hyphenated_words.txt")
+            false_romanianisms = bundle.read(
+                "known_false_romanianisms.txt"
+            )
+
         exported_path = self.project.manual_corpus.export_path
+        self.assertEqual(jsonl_payload, exported_path.read_bytes())
         self.assertEqual(
-            response.get_data(), exported_path.read_bytes(),
+            [json.loads(line) for line in jsonl_payload.decode().splitlines()],
+            [approved, rejected],
         )
-        self.assertEqual(
-            [json.loads(line) for line in response.get_data(as_text=True).splitlines()],
-            [_manual_entry(corrected="Export me.")],
-        )
+        self.assertEqual(hyphenated.decode(), "Ana-Sözü\n")
+        self.assertEqual(false_romanianisms.decode(), "sţenariada\n")
 
     def test_unknown_project_id_returns_404(self):
         with mock.patch.object(handlers, "project_registry", self.registry):

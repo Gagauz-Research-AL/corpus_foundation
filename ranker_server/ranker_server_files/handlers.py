@@ -1,5 +1,4 @@
 import logging
-import os
 import threading
 from datetime import datetime
 
@@ -15,7 +14,10 @@ from ranker_server_files.dispatch import (
     mark_batch_success,
 )
 from ranker_server_files.ls_client import label_studio
-from ranker_server_files.manual_corpus import InvalidManualCorpusRecord
+from ranker_server_files.manual_corpus import (
+    EXPORT_BUNDLE_NAME,
+    InvalidManualCorpusRecord,
+)
 from ranker_server_files.project import project_registry
 from ranker_server_files.tag_candidates import deromanise
 from tagger_files.scorer import tokenize, tokenize_morph
@@ -362,19 +364,17 @@ def handle_export(project_id):
             "message": f"unknown project ID: {project_id}",
         }), 404
     try:
-        path, entries = project.manual_corpus.export_with_entries()
-        with open(path, "rb") as handle:
-            payload = handle.read()
+        _, payload, entries = project.manual_corpus.export_bundle_with_entries()
     except Exception as error:
         logger.exception("[%s] Manual corpus export failed", project.name)
         return jsonify({"result": "error", "message": str(error)}), 500
     return Response(
         payload,
         status=200,
-        content_type="application/x-ndjson; charset=utf-8",
+        content_type="application/zip",
         headers={
             "Content-Disposition": (
-                f'attachment; filename="{os.path.basename(path)}"'
+                f'attachment; filename="{EXPORT_BUNDLE_NAME}"'
             ),
             "X-Export-Count": str(len(entries)),
         },

@@ -291,6 +291,35 @@ class BuildTasksTests(unittest.TestCase):
                 if tag['type'] != 'hyphenated-multi-variant':
                     self.assertEqual(tag['candidates'], [])
 
+    def test_deromanised_auto_tag_is_emitted_and_counted(self):
+        corpus = {
+            'files': [{
+                'file_name': 'book.pdf',
+                'pages': [{
+                    'page_nr': 0,
+                    'text': 'şedinţa',
+                    'tags': [
+                        {'word': 'şedinţa', 'type': 'deromanised-auto'},
+                    ],
+                }],
+            }],
+        }
+        stats = labelstudio_export_v2.new_stats()
+
+        tasks = labelstudio_export_v2.build_tasks(corpus, stats)
+
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(
+            tasks[0]['data']['tags'],
+            [{
+                'left_pos': 0,
+                'right_pos': len('şedinţa'),
+                'type': 'deromanised-auto',
+                'candidates': [],
+            }],
+        )
+        self.assertEqual(stats['tag_types']['deromanised-auto'], 1)
+
     def test_url_email_phone_use_exact_substring_matching(self):
         corpus = {
             'files': [{

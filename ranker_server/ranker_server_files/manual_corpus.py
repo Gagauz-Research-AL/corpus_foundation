@@ -1,9 +1,11 @@
 import atexit
+import io
 import json
 import logging
 import os
 import tempfile
 import threading
+import zipfile
 from pathlib import Path
 
 from tagger_files.utils import extract_words, strip_tags
@@ -18,6 +20,22 @@ if not logger.handlers:
 
 
 IDENTITY_FIELDS = ("file_name", "relative_path", "page_nr", "sentence_index")
+
+EXPORT_JSONL_NAME = "manual_tagged_corpus.jsonl"
+EXPORT_HYPHENATED_NAME = "known_hyphenated_words.txt"
+EXPORT_FALSE_ROMANIANISMS_NAME = "known_false_romanianisms.txt"
+EXPORT_BUNDLE_NAME = "manual_corpus_export.zip"
+
+_HYPHENATED_BANK_TAG_TYPES = frozenset({
+    "hyphenised",
+    "hyphenated-multi-variant",
+    "hyphenised-reduplication",
+    "hyphenised-auto-ranker",
+    "proper-name",
+    "proper-term",
+    "proper-name-validated",
+    "proper-term-validated",
+})
 
 
 class InvalidManualCorpusRecord(ValueError):
@@ -187,6 +205,128 @@ def _fsync_directory(directory):
         pass
     finally:
         os.close(dir_fd)
+
+
+def _normalized_tag_type(tag):
+    if not isinstance(tag, dict):
+        return ""
+    tag_type = tag.get("type")
+    return tag_type.strip().lower() if isinstance(tag_type, str) else ""
+
+
+def _tag_target(corrected, tag):
+    if not isinstance(corrected, str) or not isinstance(tag, dict):
+        return None
+    left_pos = tag.get("left_pos")
+    right_pos = tag.get("right_pos")
+    if (
+        isinstance(left_pos, bool) or not isinstance(left_pos, int)
+        or isinstance(right_pos, bool) or not isinstance(right_pos, int)
+        or left_pos < 0 or right_pos <= left_pos
+        or right_pos > len(corrected)
+    ):
+        return None
+    target = corrected[left_pos:right_pos].strip()
+    return target or None
+
+
+def _bank_terms(terms):
+    seen = set()
+    unique = []
+    for term in terms:
+        if not isinstance(term, str):
+            continue
+        term = term.strip()
+        if not term:
+            continue
+        key = term.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(term)
+    unique.sort(key=lambda term: (term.casefold(), term))
+    return unique
+
+
+def _bank_text(terms):
+    unique = _bank_terms(terms)
+    if not unique:
+        return ""
+    return "\n".join(unique) + "\n"
+
+
+def build_known_hyphenated_words(entries):
+    """Return approved corrected hyphenated spans as bank text."""
+    terms = []
+    for entry in entries:
+        if not is_approved_entry(entry):
+            continue
+        tags = entry.get("tags")
+        if not isinstance(tags, list):
+            continue
+        corrected = entry["corrected"]
+        for tag in tags:
+            if _normalized_tag_type(tag) not in _HYPHENATED_BANK_TAG_TYPES:
+                continue
+            target = _tag_target(corrected, tag)
+            if target is not None and "-" in target:
+                terms.append(target)
+    return _bank_terms(terms)
+
+
+def build_known_false_romanianisms(entries):
+    """Return approved corrected Gagauz forms from confirmed romanism tags."""
+    terms = []
+    for entry in entries:
+        if not is_approved_entry(entry):
+            continue
+        tags = entry.get("tags")
+        if not isinstance(tags, list):
+            continue
+        corrected = entry["corrected"]
+        for tag in tags:
+            if _normalized_tag_type(tag) != "romanism":
+                continue
+            source_word = tag.get("source_word")
+            if not isinstance(source_word, str) or not source_word.strip():
+                continue
+            target = _tag_target(corrected, tag)
+            if target is None or target == source_word:
+                continue
+            terms.append(target)
+    return _bank_terms(terms)
+
+
+def _zip_member(name, payload):
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o600 << 16
+    return info, payload
+
+
+def build_export_bundle(jsonl_payload, entries):
+    """Build the complete ZIP export bundle from JSONL payload and entries."""
+    if isinstance(jsonl_payload, str):
+        jsonl_payload = jsonl_payload.encode("utf-8")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        members = (
+            (EXPORT_JSONL_NAME, jsonl_payload),
+            (
+                EXPORT_HYPHENATED_NAME,
+                _bank_text(build_known_hyphenated_words(entries)),
+            ),
+            (
+                EXPORT_FALSE_ROMANIANISMS_NAME,
+                _bank_text(build_known_false_romanianisms(entries)),
+            ),
+        )
+        for name, payload in members:
+            info, payload = _zip_member(name, payload)
+            bundle.writestr(info, payload)
+    return buffer.getvalue()
 
 
 _EDITED_AUTO_MANUAL_TAG_TYPES = {
@@ -480,6 +620,12 @@ class ManualCorpusStore:
             entries = self._repository.load_all()
             atomic_write_jsonl(self.export_path, entries)
             return os.fspath(self.export_path), entries
+
+    def export_bundle_with_entries(self):
+        path, entries = self.export_with_entries()
+        with open(path, "rb") as handle:
+            jsonl_payload = handle.read()
+        return path, build_export_bundle(jsonl_payload, entries), entries
 
     def export_json(self):
         path, entries = self.export_with_entries()

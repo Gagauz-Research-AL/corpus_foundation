@@ -59,11 +59,16 @@ fix) is implemented and verified on 2026-12-02. §49 (text-tagger SQLite backlog
 is implemented and verified on 2026-12-02. §56 (dictionary-based `new-word`
 informativity tag, the first §29 + §32 iteration) is implemented and verified on
 2026-12-05; it replaces the earlier `high-perplexity` iteration. Committed in
-parent `29dff16` and text-tagger `a2f8a90`. The parent suite now passes 258 tests
-(1 skipped), the text-tagger suite passes 97 tests, and all Node logic tests pass. Remaining work is the downstream backlog: §24, §34, §42
-follow-ups, and §20 last. §29 and §32 are implemented by §56. §30's memory-only
+parent `29dff16` and text-tagger `a2f8a90`. The parent suite now passes 269 tests
+(1 skipped), the text-tagger suite passes 97 tests, and all Node logic tests
+pass. Remaining work is the downstream backlog: §34, §42 follow-ups, and
+§20 last. §29 and §32 are implemented by §56. §30's memory-only
 retrain marker is accepted residual risk because small batches make restart
-retraining cheap. No next feature is selected yet; §20 remains deliberately
+retraining cheap. §57 (directory composition refactor) is committed in parent
+`7af7502` on 2026-12-05; the docs use the split ETL/ranker layout, and
+`ranker_server/tests/` is tracked as the canonical suite. §58 (approved
+word-bank export and ETL false-romanism auto-resolution) is implemented and
+verified on 2026-12-05; it replaces the rough §24 idea. §20 remains deliberately
 last. Section 15 records the resolved OPEN decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
@@ -79,10 +84,11 @@ Mission:
 Hard constraints:
 - Target repo: `/workspace/corpus_foundation_2/corpus_foundation`.
 - Do not modify `/workspace/text-tagger`.
-- Do not modify `tagger.py`, `tagger_files/*`, or `ranker_server*`.
-- Do not modify Docker files (`Dockerfile`, `text_ingest_pipeline/Docker.ingest`,
-  `ranker_server_files/Dockerfile.ranker`, `Docker-compose.ranker`) unless the
-  human explicitly asks.
+- Do not modify `tagger.py`, `ranker_server/tagger_files/*`, or `ranker_server*`.
+- Do not modify Docker files (`initial_etl_raw_corpus/build_utils/Docker.ingest`,
+  `ranker_server/ranker_server_files/Dockerfile.ranker`,
+  `ranker_server/ranker_server_files/Docker-compose.ranker`) unless the human
+  explicitly asks.
 - Do not commit to git unless the human explicitly asks.
 - Do not reformat or modernize unrelated code.
 - Implement one stage at a time and verify before moving on (Section 14).
@@ -92,8 +98,21 @@ Hard constraints:
 
 Repository paths:
 - Source PDFs: `raw_pdfs/`.
-- Config: `extract_text_files/`, `dehyphenise_files/`.
+- Config: `initial_etl_raw_corpus/extract_text_files/`, `initial_etl_raw_corpus/dehyphenise_files/`.
 - Artifacts are regenerated from the source PDFs; use the commands in Section 13.
+
+Repository layout after `7af7502`:
+- `raw_pdfs/` — source PDFs.
+- `initial_etl_raw_corpus/` — all ETL scripts, config, generated artifacts, and
+  ingestion build files under `initial_etl_raw_corpus/build_utils/`.
+- `ranker_server/` — `ranker_server/ranker_server.py`,
+  `ranker_server/ranker_server_files/`, `ranker_server/tagger_files/`,
+  `ranker_server/lm_validator/`, `ranker_server/tests/`, and ranker build files
+  under `ranker_server/build_utils/`.
+- `exploratory_scripts/` — standalone statistical and model-training tools.
+- `tagger.py`, `utils.py`, and repository-level docs stay at the repository root.
+- External `/workspace/text-tagger` and `/workspace/corpus_foundation` paths are
+  not part of this layout and remain unchanged.
 
 ## 1. Current state and context
 
@@ -101,29 +120,29 @@ Current pipeline (v2):
 
 ```
 raw_pdfs
-  -> mark_files_v2.py       (scan PDFs, write registry.json)
-  -> extract_text_v2.py     (extract + clean text, write raw_corpus_v2.json)
-  -> dehyphenise_v2.py      (resolve hyphenated words, write dehyphenised_corpus_v2.json)
-  -> deromanise_v2.py       (Romanian -> Gagauz diacritics, write deromanised_corpus_v2.json)
-  -> labelstudio_export_v2.py (split sentences + export tasks)
+  -> initial_etl_raw_corpus/mark_files_v2.py       (scan PDFs, write initial_etl_raw_corpus/registry.json)
+  -> initial_etl_raw_corpus/extract_text_v2.py     (extract + clean text, write initial_etl_raw_corpus/raw_corpus_v2.json)
+  -> initial_etl_raw_corpus/dehyphenise_v2.py      (resolve hyphenated words, write initial_etl_raw_corpus/dehyphenised_corpus_v2.json)
+  -> initial_etl_raw_corpus/deromanise_v2.py       (Romanian -> Gagauz diacritics, write initial_etl_raw_corpus/deromanised_corpus_v2.json)
+  -> initial_etl_raw_corpus/labelstudio_export_v2.py (split sentences + export tasks)
 ```
 
 Legacy v1 facts and bugs (historical context for the refactor):
-- `mark_files.py` and `process_pdfs.py` were byte-identical duplicates.
-  `mark_files.py` is the intentional rename; README uses it.
+- `initial_etl_raw_corpus/mark_files.py` and `process_pdfs.py` were byte-identical duplicates.
+  `initial_etl_raw_corpus/mark_files.py` is the intentional rename; README uses it.
   `process_pdfs.py` has since been deleted.
 - The v1 artifacts were stale/inconsistent with the code:
   soft hyphens remained, legacy `<candidate>/<left>/<right>` tags appeared in
-  `deromanised_corpus.json`, and current dehyphenise tags did not.
-- `extract_text.py` loaded `allowed_patterns.txt` but never used it.
-- `not_allowed_patterns.txt` contained `//` comment lines compiled as regexes.
-- `transformations.txt` contained no-ops/duplicates and was parsed per page.
+  `initial_etl_raw_corpus/deromanised_corpus.json`, and current dehyphenise tags did not.
+- `initial_etl_raw_corpus/extract_text.py` loaded `initial_etl_raw_corpus/extract_text_files/allowed_patterns.txt` but never used it.
+- `initial_etl_raw_corpus/extract_text_files/not_allowed_patterns.txt` contained `//` comment lines compiled as regexes.
+- `initial_etl_raw_corpus/extract_text_files/transformations.txt` contained no-ops/duplicates and was parsed per page.
 - Lower-case hyphenation stats were broken (everything classified `exact_case`).
 - `metadata.hyphenated_candidates_count` was always `0` (wrong tag name).
-- `deromanise.py` deep-copied the whole corpus and only recognized legacy XML tags.
-- Proper-term handling existed in `dehyphenise_util.py` (two regexes) and preserved
+- `initial_etl_raw_corpus/deromanise.py` deep-copied the whole corpus and only recognized legacy XML tags.
+- Proper-term handling existed in `initial_etl_raw_corpus/dehyphenise_util.py` (two regexes) and preserved
   matches silently; `result_obj["propper_terms"]` was never consumed.
-- Sentence splitting originally lived in `tagger_files/sentence_splitter.py`.
+- Sentence splitting originally lived in `ranker_server/tagger_files/sentence_splitter.py`.
 - `/workspace/text-tagger` is the intended future review UI, out of scope now.
 
 Historical repo comparison (already decided):
@@ -139,29 +158,29 @@ Historical repo comparison (already decided):
 
 | Path | Action |
 |---|---|
-| `mark_files.py` | Keep as the surviving original scanner. |
+| `initial_etl_raw_corpus/mark_files.py` | Keep as the surviving original scanner. |
 | `process_pdfs.py` | **Delete** (byte-identical duplicate). Update docs. |
-| `mark_files_v2.py` | **Create** (Stage 1); emits required `relative_path`. |
-| `extract_text.py` | Keep original; do not modify. |
-| `extract_text_v2.py` | **Create** (Stage 2); requires `relative_path`. |
-| `dehyphenise.py` | Keep original; do not modify. |
-| `dehyphenise_util.py` | Keep original; do not modify. |
-| `dehyphenise_v2.py` | **Create** (Stage 3). |
-| `deromanise.py` | Keep original; do not modify. |
-| `deromanise_v2.py` | **Create** (Stage 4). |
-| `labelstudio_export.py` | Keep original; do not modify. |
-| `labelstudio_export_v2.py` | **Create** (Stage 5). |
+| `initial_etl_raw_corpus/mark_files_v2.py` | **Create** (Stage 1); emits required `relative_path`. |
+| `initial_etl_raw_corpus/extract_text.py` | Keep original; do not modify. |
+| `initial_etl_raw_corpus/extract_text_v2.py` | **Create** (Stage 2); requires `relative_path`. |
+| `initial_etl_raw_corpus/dehyphenise.py` | Keep original; do not modify. |
+| `initial_etl_raw_corpus/dehyphenise_util.py` | Keep original; do not modify. |
+| `initial_etl_raw_corpus/dehyphenise_v2.py` | **Create** (Stage 3). |
+| `initial_etl_raw_corpus/deromanise.py` | Keep original; do not modify. |
+| `initial_etl_raw_corpus/deromanise_v2.py` | **Create** (Stage 4). |
+| `initial_etl_raw_corpus/labelstudio_export.py` | Keep original; do not modify. |
+| `initial_etl_raw_corpus/labelstudio_export_v2.py` | **Create** (Stage 5). |
 | `utils.py` | Keep original; do not modify. |
 | `README.md` | Updated with the v2 pipeline description (done). |
-| `tests/test_*_v2.py` | **Create/update** unit tests for the v2 stages (done). |
-| `USAGE.md` | Updated for `mark_files_v2.py` (done). |
-| `Dockerfile` | Already updated to `mark_files.py` (done; Docker off-limits now). |
-| `tagger.py`, `tagger_files/*`, `ranker_server*` | Out of scope; do not touch. |
+| `ranker_server/tests/test_*_v2.py` | **Create/update** unit tests for the v2 stages (done). |
+| `USAGE.md` | Updated for `initial_etl_raw_corpus/mark_files_v2.py` (done). |
+| `initial_etl_raw_corpus/build_utils/Docker.ingest` | Already updated to `initial_etl_raw_corpus/mark_files.py` (done; Docker off-limits now). |
+| `tagger.py`, `ranker_server/tagger_files/*`, `ranker_server*` | Out of scope; do not touch. |
 | `/workspace/text-tagger` | Out of scope; do not touch. |
 
-Docker files are off-limits unless explicitly requested. The root `Dockerfile`
-reference was already updated to `mark_files.py`; do not make further Docker
-edits.
+Docker files are off-limits unless explicitly requested. The
+`initial_etl_raw_corpus/build_utils/Docker.ingest` reference was already updated
+to `initial_etl_raw_corpus/mark_files.py`; do not make further Docker edits.
 
 Do not create `utils_v2.py`, `corpus_meta_v2.py`, or `dehyphenise_util_v2.py`.
 Small helpers are duplicated inside each stage on purpose.
@@ -191,7 +210,7 @@ The repository is plain, imperative Python 3.11 with small scripts.
 
 ### 4.1 Stage 2 output: plain text plus informational tags
 
-`raw_corpus_v2.json`:
+`initial_etl_raw_corpus/raw_corpus_v2.json`:
 
 ```json
 {
@@ -221,7 +240,7 @@ The repository is plain, imperative Python 3.11 with small scripts.
 - URL/email/phone text is kept in the corpus instead of being blacklisted.
 - Rejected pages are disregarded in v2; do not add `status` fields.
 
-**Rejection semantics:** legacy `rejected_pages.json` / page `status: "Rejected"`
+**Rejection semantics:** legacy `initial_etl_raw_corpus/rejected_pages.json` / page `status: "Rejected"`
 is page-level PDF rejection (a whole page excluded or marked), not sentence
 rejection. Text-tagger sentence rejection (`skipped`) is separate and remains
 supported by the text-tagger.
@@ -280,7 +299,7 @@ Per page, only fully resolved words:
 ]
 ```
 
-### 4.4 `dehyphenised_failed_v2.json`
+### 4.4 `initial_etl_raw_corpus/dehyphenised_failed_v2.json`
 
 ```json
 {
@@ -317,19 +336,22 @@ Nested per stage; each stage preserves earlier stats:
 - **Skip/postpone:** do not change now; leave a tag for later/human.
 - **Retarget:** update a tag's `word` when the text surface changes.
 
-## 5. Stage 1 — `mark_files_v2.py`
+## 5. Stage 1 — `initial_etl_raw_corpus/mark_files_v2.py`
 
-Purpose: scan PDFs, mark low-text pages, write `registry.json`.
+Purpose: scan PDFs, mark low-text pages, write `initial_etl_raw_corpus/registry.json`.
 
-`mark_files.py` is kept as the original scanner; `process_pdfs.py` has been
-deleted; `mark_files_v2.py` is the current Stage 1. `USAGE.md` now documents
-`mark_files_v2.py`; Docker files are off-limits.
+`initial_etl_raw_corpus/mark_files.py` is kept as the original scanner; `process_pdfs.py` has been
+deleted; `initial_etl_raw_corpus/mark_files_v2.py` is the current Stage 1. `USAGE.md` now documents
+`initial_etl_raw_corpus/mark_files_v2.py`; Docker files are off-limits.
 
 ### CLI
 
+Run from `initial_etl_raw_corpus/`:
+
 ```
+cd initial_etl_raw_corpus
 python mark_files_v2.py \
-  [--directory/-d ./raw_pdfs] \
+  [--directory/-d ../raw_pdfs] \
   [--registry/-r ./registry.json] \
   [--threshold/-t 300] \
   [--skip/-s ./skip.json]
@@ -358,13 +380,13 @@ def main():
 ### Behavior
 
 - Recursively find `*.pdf` under `--directory`.
-- `skip.json` is optional; missing file means no skipped pages.
+- `initial_etl_raw_corpus/skip.json` is optional; missing file means no skipped pages.
 - For each file, write registry entry:
   `{file_name, relative_path, directory, unprocessed_pages}`.
   - `file_name` stays the basename (used for display in Stage 5).
   - `relative_path` is the POSIX directory prefix relative to `--directory`
     (e.g. `2014` or `2014/books`); for flat layouts it is `""`.
-- `skip.json` is keyed by the full relative file path
+- `initial_etl_raw_corpus/skip.json` is keyed by the full relative file path
   (`relative_path + "/" + file_name`), not by the prefix.
 - Fail fast on PDF read errors.
 - Nested subdirectories now round-trip: Stage 2 rebuilds the path from
@@ -372,25 +394,27 @@ def main():
 
 ### Verification
 
-- Run on `raw_pdfs/`; inspect `registry.json`.
+- Run on `raw_pdfs/`; inspect `initial_etl_raw_corpus/registry.json`.
 - Expect one entry per PDF (155 for the current corpus), each with
   `file_name`, `relative_path`, `directory`, and `unprocessed_pages`; no
   exceptions.
-- `python -c "import json; d=json.load(open('registry.json')); print(len(d['files']))"`.
+- `python -c "import json; d=json.load(open('initial_etl_raw_corpus/registry.json')); print(len(d['files']))"`.
 - For a nested fixture, confirm `relative_path` is set and Stage 2 resolves the
   file.
 
-## 6. Stage 2 — `extract_text_v2.py`
+## 6. Stage 2 — `initial_etl_raw_corpus/extract_text_v2.py`
 
-Purpose: read the registry, extract and clean text, write `raw_corpus_v2.json`.
+Purpose: read the registry, extract and clean text, write `initial_etl_raw_corpus/raw_corpus_v2.json`.
 Self-contained; no `utils.py` import.
 
 ### CLI
 
+Run from `initial_etl_raw_corpus/`:
+
 ```
 python extract_text_v2.py \
-  [--registry registry.json] \
-  [--corpus-location raw_corpus_v2.json] \
+  [--registry ./registry.json] \
+  [--corpus-location ./raw_corpus_v2.json] \
   [--quiet]
 ```
 
@@ -518,11 +542,11 @@ illegal group:'X':
 
 ### Config changes required for this stage
 
-- `allowed_chars.txt`: add uppercase `Q` only. Keep `q`, `w`, `x`.
-- `allowed_patterns.txt`: keep contents; implement as fallback.
-- `not_allowed_patterns.txt`: remove URL/email/phone deletion patterns; keep
+- `initial_etl_raw_corpus/extract_text_files/allowed_chars.txt`: add uppercase `Q` only. Keep `q`, `w`, `x`.
+- `initial_etl_raw_corpus/extract_text_files/allowed_patterns.txt`: keep contents; implement as fallback.
+- `initial_etl_raw_corpus/extract_text_files/not_allowed_patterns.txt`: remove URL/email/phone deletion patterns; keep
   boilerplate regexes (Section 12).
-- `transformations.txt`: no changes.
+- `initial_etl_raw_corpus/extract_text_files/transformations.txt`: no changes.
 
 ### Verification
 
@@ -530,21 +554,23 @@ illegal group:'X':
 - `metadata.stats.extract` exists, including `url_tags`, `email_tags`, and
   `phone_tags`.
 - Illegal-char report prints unless `--quiet`.
-- `python -c "import json; d=json.load(open('raw_corpus_v2.json')); print(sum(len(f['pages']) for f in d['files']))"`.
+- `python -c "import json; d=json.load(open('initial_etl_raw_corpus/raw_corpus_v2.json')); print(sum(len(f['pages']) for f in d['files']))"`.
 
-## 7. Stage 3 — `dehyphenise_v2.py`
+## 7. Stage 3 — `initial_etl_raw_corpus/dehyphenise_v2.py`
 
 Purpose: resolve hyphenated words, add tags, write
-`dehyphenised_corpus_v2.json` and `dehyphenised_failed_v2.json`.
+`initial_etl_raw_corpus/dehyphenised_corpus_v2.json` and `initial_etl_raw_corpus/dehyphenised_failed_v2.json`.
 Self-contained.
 
 ### CLI
 
+Run from `initial_etl_raw_corpus/`:
+
 ```
 python dehyphenise_v2.py \
-  [--input raw_corpus_v2.json] \
-  [--output dehyphenised_corpus_v2.json] \
-  [--failed dehyphenised_failed_v2.json] \
+  [--input ./raw_corpus_v2.json] \
+  [--output ./dehyphenised_corpus_v2.json] \
+  [--failed ./dehyphenised_failed_v2.json] \
   [--quiet]
 ```
 
@@ -575,7 +601,7 @@ def build_vocabulary(corpus):
     # words from text, punctuation stripped, lowercased
     # exclude hyphenated candidates
     # include numbers
-    # add known_word_bank.txt
+    # add initial_etl_raw_corpus/dehyphenise_files/known_word_bank.txt
     # returns exact set, lowercase set
     ...
 
@@ -615,12 +641,12 @@ Build at the start of pass 1 and again at the start of pass 2.
 
 - Corpus vocabulary: word cores from page text, surrounding punctuation stripped,
   lowercased. Exclude hyphenated candidates. Include numbers.
-- Add `dehyphenise_files/known_word_bank.txt`.
+- Add `initial_etl_raw_corpus/dehyphenise_files/known_word_bank.txt`.
 - Exact set + lowercase set.
 
 Known-hyphenated sources:
-- `dehyphenise_files/known_hyphenated_words.txt` (dedicated external DB, one term/line).
-- `dehyphenise_files/known_hyphenated_word_patterns.txt` (regex, comment-aware).
+- `initial_etl_raw_corpus/dehyphenise_files/known_hyphenated_words.txt` (dedicated external DB, one term/line).
+- `initial_etl_raw_corpus/dehyphenise_files/known_hyphenated_word_patterns.txt` (regex, comment-aware).
 - Match exact first, then lowercase.
 
 ### Candidate detection
@@ -724,7 +750,7 @@ Rerun-safe: dedupe `(page, word, type)`.
 
 - Add `tags` only to pages with entries.
 - `dehyphenised_auto` per page: `{word, case_type, pass}` for fully resolved words.
-- `dehyphenised_failed_v2.json`: `{terms:[{candidate, file_name, page, pass}]}`.
+- `initial_etl_raw_corpus/dehyphenised_failed_v2.json`: `{terms:[{candidate, file_name, page, pass}]}`.
 
 ### Stats
 
@@ -760,17 +786,19 @@ Rerun-safe: dedupe `(page, word, type)`.
 - Proper: `Ana-Sözü` -> `proper-term`; `PREMYER-MINISTRU` -> `proper-name`.
 - No XML tags anywhere.
 
-## 8. Stage 4 — `deromanise_v2.py`
+## 8. Stage 4 — `initial_etl_raw_corpus/deromanise_v2.py`
 
 Purpose: replace Romanian diacritics with Gagauz equivalents where verified.
 Self-contained. Deromanise does only its own job.
 
 ### CLI
 
+Run from `initial_etl_raw_corpus/`:
+
 ```
 python deromanise_v2.py \
-  [--input dehyphenised_corpus_v2.json] \
-  [--output deromanised_corpus_v2.json] \
+  [--input ./dehyphenised_corpus_v2.json] \
+  [--output ./deromanised_corpus_v2.json] \
   [--quiet]
 ```
 
@@ -804,7 +832,7 @@ Mapping: `ș -> ş`, `ț -> ţ`, `Ș -> Ş`, `Ț -> Ţ`.
 Known words:
 - corpus words with surrounding punctuation stripped, lowercased.
 - numbers and hyphenated words included as they appear.
-- do not use `known_word_bank.txt` here.
+- do not use `initial_etl_raw_corpus/dehyphenise_files/known_word_bank.txt` here.
 
 One pass:
 
@@ -857,17 +885,19 @@ Rules:
 - Unconfirmed words remain in text with `romanism` tags.
 - `dehyphenised_auto` unchanged.
 
-## 9. Stage 5 — `labelstudio_export_v2.py`
+## 9. Stage 5 — `initial_etl_raw_corpus/labelstudio_export_v2.py`
 
 Purpose: read Stage 4 output and emit a plain JSON list of tasks compatible with
 `/workspace/text-tagger` import. Self-contained. Do not modify text-tagger.
 
 ### CLI
 
+Run from `initial_etl_raw_corpus/`:
+
 ```
 python labelstudio_export_v2.py \
-  [--input deromanised_corpus_v2.json] \
-  [--output labelstudio_import_v2.json] \
+  [--input ./deromanised_corpus_v2.json] \
+  [--output ./labelstudio_import_v2.json] \
   [--quiet]
 ```
 
@@ -945,18 +975,18 @@ For each sentence:
 
 ### Verification
 
-- `python -c "import json; d=json.load(open('labelstudio_import_v2.json')); print(type(d).__name__, len(d))"` -> `list N`.
+- `python -c "import json; d=json.load(open('initial_etl_raw_corpus/labelstudio_import_v2.json')); print(type(d).__name__, len(d))"` -> `list N`.
 - Every task has `data.raw_text`, `file_name`, `page_nr`, `sentence_index`, `tags`.
 - Offsets satisfy `0 <= left < right <= len(raw_text)`.
 
 ## 10. Execution order
 
-1. Stage 1: create `mark_files_v2.py`; delete `process_pdfs.py`; update
-   `USAGE.md` (root `Dockerfile` already updated).
-2. Stage 2: apply config changes; create `extract_text_v2.py`.
-3. Stage 3: create `dehyphenise_v2.py`.
-4. Stage 4: create `deromanise_v2.py`.
-5. Stage 5: create `labelstudio_export_v2.py`.
+1. Stage 1: create `initial_etl_raw_corpus/mark_files_v2.py`; delete `process_pdfs.py`; update
+   `USAGE.md` (`initial_etl_raw_corpus/build_utils/Docker.ingest` already updated).
+2. Stage 2: apply config changes; create `initial_etl_raw_corpus/extract_text_v2.py`.
+3. Stage 3: create `initial_etl_raw_corpus/dehyphenise_v2.py`.
+4. Stage 4: create `initial_etl_raw_corpus/deromanise_v2.py`.
+5. Stage 5: create `initial_etl_raw_corpus/labelstudio_export_v2.py`.
 6. Regenerate artifacts (Section 13).
 
 ## 11. Implementation checklist
@@ -964,34 +994,34 @@ For each sentence:
 Status: all core stages are implemented and verified. Evidence is noted per item.
 
 ### Stage 1
-- [x] Create `mark_files_v2.py` with argparse and dict skip map.
+- [x] Create `initial_etl_raw_corpus/mark_files_v2.py` with argparse and dict skip map.
 - [x] Delete `process_pdfs.py`.
-- [x] Update `USAGE.md` references (root `Dockerfile` already updated).
+- [x] Update `USAGE.md` references (`initial_etl_raw_corpus/build_utils/Docker.ingest` already updated).
 - [x] Run on `raw_pdfs/`; verify registry (155 entries).
 - [x] Add `relative_path` to registry entries and skip lookups (Stage 1/2).
 
 ### Stage 2
-- [x] Add uppercase `Q` to `allowed_chars.txt`.
+- [x] Add uppercase `Q` to `initial_etl_raw_corpus/extract_text_files/allowed_chars.txt`.
 - [x] Keep boilerplate regexes and remove URL/email/tel patterns.
-- [x] Create `extract_text_v2.py`.
+- [x] Create `initial_etl_raw_corpus/extract_text_v2.py`.
 - [x] Verify only `url`/`email`/`phone` tags, stats present, illegal report.
 - [x] Verify URL/email/phone tagging and filter exemption with a small fixture.
 - [x] Verify soft-hyphen join and blacklist space-collapse with a small fixture.
 - [x] Rebuild PDF paths from `relative_path` (no fallback).
 
 ### Stage 3
-- [x] Create `dehyphenise_v2.py`.
+- [x] Create `initial_etl_raw_corpus/dehyphenise_v2.py`.
 - [x] Implement P/R/B/A/C and two passes.
 - [x] Implement tag retargeting and rerun behavior.
 - [x] Verify the four examples in Section 7.
 - [x] Verify no XML tags in text.
 
 ### Stage 4
-- [x] Create `deromanise_v2.py`.
+- [x] Create `initial_etl_raw_corpus/deromanise_v2.py`.
 - [x] Verify Option B and no `dehyphenised_auto` changes.
 
 ### Stage 5
-- [x] Create `labelstudio_export_v2.py`.
+- [x] Create `initial_etl_raw_corpus/labelstudio_export_v2.py`.
 - [x] Verify task list, fields, offsets, sentence indexes.
 - [x] Verify all tag types appear where expected.
 
@@ -1002,15 +1032,15 @@ Status: all core stages are implemented and verified. Evidence is noted per item
 
 ## 12. Config changes (exact)
 
-### `extract_text_files/allowed_chars.txt`
+### `initial_etl_raw_corpus/extract_text_files/allowed_chars.txt`
 - Add uppercase `Q`.
 - Keep `q`, `w`, `x`, and everything else.
 
-### `extract_text_files/allowed_patterns.txt`
+### `initial_etl_raw_corpus/extract_text_files/allowed_patterns.txt`
 - Keep contents.
 - Implement as second-stage fallback.
 
-### `extract_text_files/not_allowed_patterns.txt`
+### `initial_etl_raw_corpus/extract_text_files/not_allowed_patterns.txt`
 - Remove the URL patterns (`http://`, `https://`, `www\.`, `ftp://`,
   `file://`), the email regex, the generic `(http|https)?://` regex, and the
   whole-line `tel|fax|e-mail|www\.` deletion. These now become tags instead.
@@ -1028,24 +1058,26 @@ Foto\s*-\s*"Ana Sözü"
 ```
 - Do not add a bare-domain pattern.
 
-### `extract_text_files/transformations.txt`
+### `initial_etl_raw_corpus/extract_text_files/transformations.txt`
 - No changes.
 
-### `dehyphenise_files/known_hyphenated_words.txt`
+### `initial_etl_raw_corpus/dehyphenise_files/known_hyphenated_words.txt`
 - Create if missing; one term per line; maintained externally.
 
-### `dehyphenise_files/known_hyphenated_word_patterns.txt`
+### `initial_etl_raw_corpus/dehyphenise_files/known_hyphenated_word_patterns.txt`
 - Keep; comment-aware loading.
 
-### `dehyphenise_files/known_word_bank.txt`
+### `initial_etl_raw_corpus/dehyphenise_files/known_word_bank.txt`
 - Keep.
 
 ## 13. Regeneration commands
 
 Regenerate the artifacts with:
 
+From `initial_etl_raw_corpus/`:
+
 ```
-python mark_files_v2.py
+python mark_files_v2.py --directory ../raw_pdfs
 python extract_text_v2.py
 python dehyphenise_v2.py
 python deromanise_v2.py
@@ -1053,12 +1085,12 @@ python labelstudio_export_v2.py
 ```
 
 Expected outputs:
-- `registry.json`
-- `raw_corpus_v2.json`
-- `dehyphenised_corpus_v2.json`
-- `dehyphenised_failed_v2.json`
-- `deromanised_corpus_v2.json`
-- `labelstudio_import_v2.json`
+- `initial_etl_raw_corpus/registry.json`
+- `initial_etl_raw_corpus/raw_corpus_v2.json`
+- `initial_etl_raw_corpus/dehyphenised_corpus_v2.json`
+- `initial_etl_raw_corpus/dehyphenised_failed_v2.json`
+- `initial_etl_raw_corpus/deromanised_corpus_v2.json`
+- `initial_etl_raw_corpus/labelstudio_import_v2.json`
 
 Current regenerated results (for reference; counts are corpus-specific):
 - 155 PDFs; 44,348 exported tasks; 0 inline XML tags.
@@ -1066,13 +1098,13 @@ Current regenerated results (for reference; counts are corpus-specific):
 - Stage 4: 3,007 checked, 1,979 corrected, 1,028 `romanism` tags.
 - Stage 2 reruns are byte-for-byte idempotent (identical file/page order, text,
   tags, and stats).
-- Only `registry.json` changed after the `relative_path` rollout; all downstream
+- Only `initial_etl_raw_corpus/registry.json` changed after the `relative_path` rollout; all downstream
   artifacts were unchanged.
 
 Run the tests with:
 
 ```
-python3 -B -m unittest discover -s tests -p 'test_*.py'
+PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest discover -s ranker_server/tests -p 'test_*.py'
 ```
 
 ## 14. Acceptance criteria / definition of done
@@ -1096,7 +1128,7 @@ Stage 2:
 Stage 3:
 - Tags only on pages with entries.
 - `dehyphenised_auto` entries have `{word, case_type, pass}`.
-- `dehyphenised_failed_v2.json` entries have `{candidate, file_name, page, pass}`.
+- `initial_etl_raw_corpus/dehyphenised_failed_v2.json` entries have `{candidate, file_name, page, pass}`.
 - Proper-term/name tags present for matching sequences.
 - `hyphenated-multi-variant` has a `candidate`.
 - Partial joins keep unresolved hyphens.
@@ -1120,16 +1152,16 @@ Stage 5:
 ## 15. OPEN items and decisions
 
 1. Bare-domain blacklist (`gagauzinfo.md`, `parlament.md`): **deferred / not
-   added**. It risks removing legitimate abbreviations. `not_allowed_patterns.txt`
+   added**. It risks removing legitimate abbreviations. `initial_etl_raw_corpus/extract_text_files/not_allowed_patterns.txt`
    stays as-is.
 2. Exploratory scripts migration (`count_word_occurrences`, SentencePiece,
    token probability, n-gram): **deferred / out of scope**; not part of the
    pipeline.
-3. Docs updates beyond `USAGE.md` and `Dockerfile`: **resolved**. `README.md` now
+3. Docs updates beyond `USAGE.md` and `initial_etl_raw_corpus/build_utils/Docker.ingest`: **resolved**. `README.md` now
    documents the v2 pipeline.
 4. Stage 1 nested-directory behavior: **resolved** — `relative_path` is the
    required POSIX directory prefix; `file_name` stays the basename. Stage 2
-   rebuilds paths from `directory` + `relative_path` + `file_name`; `skip.json`
+   rebuilds paths from `directory` + `relative_path` + `file_name`; `initial_etl_raw_corpus/skip.json`
    is keyed by the full relative file path.
 
 ## 16. Do-not-do list
@@ -1137,12 +1169,12 @@ Stage 5:
 - Do not modify `/workspace/text-tagger`.
 - Do not add tag-type conversion logic to text-tagger. Text-tagger may edit spans
   and manual tags, but ranker-server owns all auto-tag normalization.
-- Do not modify `tagger.py`, `tagger_files/*`, `ranker_server*`.
+- Do not modify `tagger.py`, `ranker_server/tagger_files/*`, `ranker_server*`.
 - Do not add shared modules (`utils_v2.py`, `corpus_meta_v2.py`, etc.).
 - Do not reformat unrelated code.
-- Do not change `transformations.txt` behavior.
+- Do not change `initial_etl_raw_corpus/extract_text_files/transformations.txt` behavior.
 - Do not add NFC/invisible/dash/quote/ligature normalization in Stage 2.
-- Do not remove `q`, `w`, or `x` from `allowed_chars.txt`.
+- Do not remove `q`, `w`, or `x` from `initial_etl_raw_corpus/extract_text_files/allowed_chars.txt`.
 - Do not update `dehyphenised_auto` in Stage 4.
 - Do not add `candidate` to pending tags (`hyphenised`, `romanism`).
 - Do not introduce XML tags in `text`.
@@ -1164,7 +1196,7 @@ After each stage, report:
   off-limits.
 - All new scripts use `_v2`; originals untouched until removal.
 - No shared code module; stages self-contained.
-- Stage 1: keep `mark_files.py`; create `mark_files_v2.py`; delete `process_pdfs.py`.
+- Stage 1: keep `initial_etl_raw_corpus/mark_files.py`; create `initial_etl_raw_corpus/mark_files_v2.py`; delete `process_pdfs.py`.
 - Stage 2: no hyphenation tags; uppercase Q added; q/w/x kept; 2-stage filter;
   soft-hyphen join; blacklist comment-aware/MULTILINE; boilerplate kept; space
   replacement with horizontal-space collapse; no extra normalization; rejected
@@ -1196,7 +1228,7 @@ After each stage, report:
   URL/email/phone words (U+E000/U+E001) so sentences do not split inside them.
 - Stage 1/2: `relative_path` is the required POSIX directory prefix only (`""`
   for flat files, `"2014/books"` for nested files); `file_name` stays the
-  basename; `skip.json` keys on the full relative file path.
+  basename; `initial_etl_raw_corpus/skip.json` keys on the full relative file path.
 - §21 text-tagger fixes are implemented in text-tagger commit `79947d9` and were
   confirmed by the user on 2026-11-26.
 - §23 fetch-next-batch reload glyph is implemented in text-tagger commit
@@ -1246,7 +1278,7 @@ After each stage, report:
 - §43 decision: text-tagger owns tag normalization because it has the final
   reviewed text; ranker-server stores received tags verbatim. `entry.original`
   remains the raw sentence for posterity, and old tags remain recoverable from
-  `labelstudio_import_v2.json` if ever needed.
+  `initial_etl_raw_corpus/labelstudio_import_v2.json` if ever needed.
 - §44 is implemented and verified on 2026-11-27 and committed in text-tagger
   `5646f2b`. The user granted a new one-off exception for
   `/workspace/text-tagger` §44 work only. Action-required types are
@@ -1269,7 +1301,7 @@ After each stage, report:
   transaction represents one dispatch batch; `in_progress` and `fail` are both
   unprocessed, and `fail` is retried every 5 seconds using the same `tx_id`.
   `sync_dispatched` is removed entirely. No DB container, migration seed, queue
-  table, or pointer is added. `Dockerfile.ranker` explicitly installs
+  table, or pointer is added. `ranker_server/ranker_server_files/Dockerfile.ranker` explicitly installs
   `libsqlite3-0` and `sqlite3`; Python uses the stdlib `sqlite3` module.
   Text-tagger timeouts increased by 5 seconds each.
 - §47 is implemented and verified on 2026-12-01. The manual corpus moved to a
@@ -1414,6 +1446,16 @@ After each stage, report:
   either `action_required` or `drop_on_send`. Parent suite: 258 tests OK
   (1 skipped); text-tagger: 97 tests OK; Node logic tests pass. No Docker run.
   Committed in parent `29dff16` and text-tagger `a2f8a90`.
+- §57 directory composition refactor is committed in parent `7af7502` on
+  2026-12-05. `ranker_server/tests/` is the canonical tracked suite; root
+  `tests/` remains an identical tracked duplicate and should not be maintained.
+- §58 implemented and verified on 2026-12-05. The export becomes one ZIP with
+  the JSONL corpus plus approved hyphenated and false-romanism banks. The
+  false-romanism bank stores corrected Gagauz target forms; Stage 4 normalizes
+  both bank entries and candidates with `map_romanisms()`, matches
+  case-insensitively, auto-replaces bank hits, and adds `deromanised-auto` as an
+  informational tag. It supersedes §24's rough design. Parent suite: 269 tests
+  OK (1 skipped); text-tagger: 97 tests OK; Node logic tests pass.
 - §20 optional Basic authentication is deliberately deferred to the end.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
@@ -1452,7 +1494,7 @@ before token filtering. Detection regexes:
 
 Sections 20-38 are downstream or exploratory work, not part of the core corpus
 pipeline. Most text-tagger items live in `/workspace/text-tagger` (out of scope
-for this repo); ranker items live in `ranker_server_files/`. Section 22.3 is the
+for this repo); ranker items live in `ranker_server/ranker_server_files/`. Section 22.3 is the
 one implemented item here; its tests are up to date.
 
 ## 20. Basic authentication (to implement)
@@ -1586,27 +1628,26 @@ Requirements:
 - Keep current polling behavior unchanged; the button is an explicit manual trigger.
 - Add UI/logic/server tests for the button action, request, and refreshed window.
 
-## 24. Tag feedback → known word banks (rough idea; discuss later)
+## 24. Tag feedback → known word banks (implemented as §58)
 
-Use human-confirmed tags fed back from text-tagger to build/extend known word banks:
-- **Known hyphenated terms** from confirmed hyphenation tags, feeding
-  `dehyphenise_files/known_hyphenated_words.txt`.
-- **Known words written with Romanian diacritics / confirmed romanisms** from
-  confirmed `romanism` tags, feeding a future known-romanism/word bank.
+§58 now owns the concrete design. In brief:
+- **Known hyphenated terms** come from approved corrected spans containing `-`
+  and feed `initial_etl_raw_corpus/dehyphenise_files/known_hyphenated_words.txt`.
+- **Known false romanianisms** come from approved `romanism` tags that the
+  operator corrected and feed a new
+  `initial_etl_raw_corpus/deromanise_files/known_false_romanianisms.txt`.
+- Both banks are exported from the ranker's approved SQLite manual corpus, with
+  approved-only filtering, case-insensitive deduplication, and one term per line.
+- The browser download becomes one ZIP bundle containing the JSONL corpus and
+  both bank files.
+- Stage 4 normalizes candidates to Gagauz diacritics, matches the confirmed bank
+  case-insensitively, auto-replaces confirmed false romanianisms, and adds the
+  informational `deromanised-auto` tag.
 
-Rough scope and open questions to revisit:
-- Which tags qualify? Only human-approved/curated tags, not rejected/skipped or
-  purely informational auto tags.
-- Resolved in §51: text-tagger now sends all tags in the webhook and the
-  ranker learns approved action tags into a per-project transition bank.
-- Bank ownership/location: corpus `dehyphenise_files/` vs ranker-side store.
-- Format: one term per line vs structured records with provenance
-  (file/page/sentence/author/time/tag type).
-- Case handling, deduplication, conflicts, rejection rollback.
-- How banks feed back into Stage 2/3/4 on the next corpus run and/or ranker
-  scoring.
-- Tests and migration for existing banks.
-- No implementation yet; needs a concrete design discussion with examples.
+The rough questions are resolved in §58: only approved records qualify; bank
+files are corpus-owned; storage is one term per line without provenance; and a
+rebuild from SQLite automatically removes rejected or edited-away entries. See
+§58 for the exact extraction, matching, tag, test, and verification contract.
 
 ## 25. Text-tagger: prefill replacement box on tag selection
 
@@ -1808,12 +1849,12 @@ Decision:
 Implementation:
 - `README.md`: documents async full-corpus scoring, cache consumption, and the
   novelty fallback.
-- `tests/fixtures/gagauz_200.json`: first 200 qualifying Gagauz sentences,
-  generated programmatically from `labelstudio_import_v2.json` with the
+- `ranker_server/tests/fixtures/gagauz_200.json`: first 200 qualifying Gagauz sentences,
+  generated programmatically from `initial_etl_raw_corpus/labelstudio_import_v2.json` with the
   experiment selection rules (numeric tokens stripped, min 6 words, deduplicated).
   Source indices 207, 225, and 251 were removed from the eval side, leaving 197
   texts (150 train / 47 eval).
-- `tests/test_ranker_ranking_lorem.py`:
+- `ranker_server/tests/test_ranker_ranking_lorem.py`:
   - `BackgroundRankingTests` verifies that `background_rebuild()` scores all 197
     fixture sentences and caches them in descending score order.
   - `StrictLoremRankingTests` trains Morfessor+KenLM on the first 150 fixture
@@ -1839,9 +1880,9 @@ Tests:
 - Strict lorem-top integration now passes with the curated eval split.
 
 Verification:
-- `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v`
+- `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest discover -s ranker_server/tests -p 'test_*.py' -v`
   → 179 tests OK, 1 skipped locally.
-- `PYTHONDONTWRITEBYTECODE=1 /tmp/lm_number_fitler_venv/bin/python -B -m unittest tests.test_ranker_ranking_lorem.StrictLoremRankingTests -v`
+- `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server /tmp/lm_number_fitler_venv/bin/python -B -m unittest ranker_server.tests.test_ranker_ranking_lorem.StrictLoremRankingTests -v`
   → OK; top 10 is 10 lorem / 0 Gagauz.
 - Stable across `PYTHONHASHSEED=0`, `1`, and `2`.
 
@@ -1871,7 +1912,7 @@ Scope to define:
 
 Status: implemented and verified on 2026-11-27. The parent suite passes 139
 tests; no commit was made. Experiment artifacts remain uncommitted under
-`ranker_server_files/LM number fitler test/`.
+`ranker_server/ranker_server_files/LM number fitler test/`.
 
 Requested wording (verbatim):
 
@@ -1913,26 +1954,26 @@ Decisions:
 - §31 traceability is deferred.
 
 Implementation:
-- `tagger_files/utils.py`: placeholder constants, numeric detection,
+- `ranker_server/tagger_files/utils.py`: placeholder constants, numeric detection,
   `normalize_numbers_for_lm()`, and `extract_words()` skipping numeric tokens and
   placeholders.
-- `tagger_files/scorer.py`: normalize in `score_sentence()`; `_segment_morph()`
+- `ranker_server/tagger_files/scorer.py`: normalize in `score_sentence()`; `_segment_morph()`
   emits `数` atomically even when affixes are attached; align legacy
   `score_sentence_morph()`.
-- `tagger_files/trainer.py`: normalize a copy of training texts; add
+- `ranker_server/tagger_files/trainer.py`: normalize a copy of training texts; add
   `user_defined_symbols=["<|number|>"]`; normalize LM tokenization; ensure the
   placeholder is in the LM vocabulary.
-- `tagger_files/sentence_ranker.py`: normalize with the SPM placeholder in
+- `ranker_server/tagger_files/sentence_ranker.py`: normalize with the SPM placeholder in
   `_perplexity()`.
-- `ranker_server_files/handlers.py`: normalize each word in `_word_perplexities()`
+- `ranker_server/ranker_server_files/handlers.py`: normalize each word in `_word_perplexities()`
   but log the original word.
 - `_looks_like_url_or_code()` was narrowed so `50/50-ci` and `1A/2B` normalize
   without treating names/codes/URLs as numbers.
 - Tests cover replacement/affix/unit/punctuation rules, Morfessor atomic `数`,
   SPM atomic `<|number|>`, LM vocabulary, equal scores for different numbers,
   `/predict` vs background agreement, corpus immutability, and unchanged
-  `ranker_v1`. New coverage: 13 tests in `tests/test_number_normalization.py`
-  and 2 handler tests in `tests/test_ranker_server_v2.py`.
+  `ranker_v1`. New coverage: 13 tests in `ranker_server/tests/test_number_normalization.py`
+  and 2 handler tests in `ranker_server/tests/test_ranker_server_v2.py`.
 
 Verification:
 - Parent suite: 139 tests pass.
@@ -1941,9 +1982,9 @@ Verification:
 
 Context:
 - Corpus scan found 27,930 numeric tokens: 15,602 standalone and 12,328 affixed.
-  `数` and `<|number|>` have zero occurrences in `labelstudio_import_v2.json`.
+  `数` and `<|number|>` have zero occurrences in `initial_etl_raw_corpus/labelstudio_import_v2.json`.
 - The Gagauzness experiment is complete; artifacts are under
-  `ranker_server_files/LM number fitler test/`. Combined tokenizer: 400 Gagauz +
+  `ranker_server/ranker_server_files/LM number fitler test/`. Combined tokenizer: 400 Gagauz +
   156 Turkish sentences; Gagauz-only LM: 400 sentences, 15,707 tokens, 2,197
   types; Gagauz-vs-Turkish AUC: Little Prince `0.835`, newspaper `0.934`, lorem
   ipsum `0.993`. Full results: `results_gagauzness_combined/summary.md`.
@@ -1988,12 +2029,12 @@ Decisions:
   manual corpus.
 
 Implementation:
-- `ranker_server_files/manual_corpus.py`: identity normalization, atomic write,
+- `ranker_server/ranker_server_files/manual_corpus.py`: identity normalization, atomic write,
   cache rebuild, `ManualCorpusPeriodicFlusher`, `ManualCorpusStore`.
-- `ranker_server_files/config.py`: buffered-mode and flush-interval parsing.
-- `ranker_server_files/project.py`: per-project store creation and atomic legacy
+- `ranker_server/ranker_server_files/config.py`: buffered-mode and flush-interval parsing.
+- `ranker_server/ranker_server_files/project.py`: per-project store creation and atomic legacy
   save helper.
-- `ranker_server_files/handlers.py`: webhook upsert with 400/500 failures and no
+- `ranker_server/ranker_server_files/handlers.py`: webhook upsert with 400/500 failures and no
   direct append/cache mutation.
 - Tests cover identity validation, repeated approve/reject transitions, duplicate
   existing records, write failure, buffered ACK/tick/close/retry, env parsing, and
@@ -2050,7 +2091,7 @@ Decision:
 - Text-tagger `/api/next-batch` sends its `PROJECT_ID` with every `/push`.
 
 Implementation:
-- `ranker_server_files/handlers.py`: shared `_configure_project()` helper used by
+- `ranker_server/ranker_server_files/handlers.py`: shared `_configure_project()` helper used by
   `/setup` and `/push`; `/push` no longer requires a prior `/setup`.
 - `server.py` (text-tagger): `/api/next-batch` posts `{"project": PROJECT_ID}`.
 - Tests cover bootstrap-then-push, missing project ID, and no reconfiguration when
@@ -2090,18 +2131,18 @@ Decisions:
 - No text-tagger changes.
 
 Implementation:
-- `ranker_server_files/project.py`: `ProjectState.training_texts()` merges import
+- `ranker_server/ranker_server_files/project.py`: `ProjectState.training_texts()` merges import
   and corrected records; `begin_initial_training()` guards one initial start;
   `load_or_create()` starts the background job after full initialization.
-- `tagger_files/sentence_ranker.py`: `_train_models(texts=None)` accepts explicit
+- `ranker_server/tagger_files/sentence_ranker.py`: `_train_models(texts=None)` accepts explicit
   texts and uses the same texts for tokenizer/LM training and morph stats.
-- `ranker_server_files/background.py`: every rebuild uses
+- `ranker_server/ranker_server_files/background.py`: every rebuild uses
   `project.training_texts()`, marks the captured revision trained, logs sentence
   counts/timing, and schedules another rebuild when the dataset changes during
   training.
-- `ranker_server_files/handlers.py`: `START_TRAINING` uses the same full-corpus
+- `ranker_server/ranker_server_files/handlers.py`: `START_TRAINING` uses the same full-corpus
   path instead of resetting the corrected-text cache.
-- `ranker_server_files/manual_corpus.py`: unchanged; `_tagged_texts` remains the
+- `ranker_server/ranker_server_files/manual_corpus.py`: unchanged; `_tagged_texts` remains the
   corrected-text cache, not the training source.
 - `README.md`: documents initial full-corpus training and merged-corpus retrains.
 
@@ -2139,7 +2180,7 @@ Requested behavior:
   Morfessor are not trained in parallel.
 
 Implementation:
-- `tagger_files/trainer.py`: after `BaselineModel.train_batch()`, the trainer
+- `ranker_server/tagger_files/trainer.py`: after `BaselineModel.train_batch()`, the trainer
   writes `<models_dir>/morfessor.pickle` using
   `morfessor.MorfessorIO().write_binary_model_file()`.
 - Existing artifacts remain unchanged: SPM `sp.model` / `sp.vocab`, Morfessor
@@ -2149,7 +2190,7 @@ Implementation:
   (§39). Loading the saved Morfessor model remains a follow-up.
 
 Tests:
-- `tests/test_number_normalization.py` verifies the trainer saves
+- `ranker_server/tests/test_number_normalization.py` verifies the trainer saves
   `morfessor.pickle` with the trained model.
 
 ## 41. Ranker-server: bootstrap with import, finalize with approved-only models (implemented)
@@ -2238,30 +2279,30 @@ Persisted phase:
 
 ### Implementation
 
-- `ranker_server_files/project.py`:
+- `ranker_server/ranker_server_files/project.py`:
   - replace `training_texts()` with `tokenizer_texts()` and `approved_texts()`;
   - add `all_import_reviewed()` and approved/import identity validation;
   - load/save persisted `model_phase`.
-- `ranker_server_files/manual_corpus.py`:
+- `ranker_server/ranker_server_files/manual_corpus.py`:
   - validate approved records against import identities before upsert;
   - raise the unmatched-approved exception before mutating memory or disk.
-- `tagger_files/trainer.py`:
+- `ranker_server/tagger_files/trainer.py`:
   - split Morfessor and SPM tokenizer training from LM training;
   - support Morfessor LM and SPM LM training from approved-only text;
   - keep saving `morfessor.pickle`, `sp.model`, `sp.vocab`, and LM artifacts.
-- `tagger_files/sentence_ranker.py`:
+- `ranker_server/tagger_files/sentence_ranker.py`:
   - explicit bootstrap/final training methods;
   - keep Morfessor as the scoring tokenizer;
   - store SPM artifacts for debugging only;
   - disable perplexity only when no LM exists;
   - keep morph stats sourced from the Morfessor training corpus.
-- `ranker_server_files/background.py`:
+- `ranker_server/ranker_server_files/background.py`:
   - phase-aware rebuilds;
   - bootstrap: Morfessor on import+approved, KenLM on approved;
   - final/approved-only: Morfessor+SPM and both LMs on approved;
   - keep last pair when approved becomes empty;
   - log Morfessor, SPM, and LM counts/timings separately.
-- `ranker_server_files/handlers.py`:
+- `ranker_server/ranker_server_files/handlers.py`:
   - `START_TRAINING` uses the same phase-aware path;
   - `/predict` remains score-only.
 
@@ -2311,7 +2352,7 @@ Verified by 166 passing parent tests:
   identities.
 - After implementation, run:
   ```bash
-  PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest discover -s ranker_server/tests -v
   ```
 - Update the parent test count, `README.md`, and `HANDOFF.md`.
 
@@ -2338,16 +2379,16 @@ Decisions:
 - Preserve the existing 70/30 formula and approved-only KenLM lifecycle.
 
 Implementation:
-- `tagger_files/trainer.py`: added `load_morfessor()` and `load_klm()` helpers.
-- `tagger_files/sentence_ranker.py`: added persisted-pair loading, a locked
+- `ranker_server/tagger_files/trainer.py`: added `load_morfessor()` and `load_klm()` helpers.
+- `ranker_server/tagger_files/sentence_ranker.py`: added persisted-pair loading, a locked
   scoring snapshot, and atomic state swaps. Bootstrap/approved-only training
   writes to a staging directory through an injected trainer factory and publishes
   staged files only after successful training. Failed training leaves the old
   in-memory state and active files unchanged. Bootstrap without approved text
   removes stale Morfessor KenLM artifacts.
-- `ranker_server_files/project.py`: loads persisted models before the initial
+- `ranker_server/ranker_server_files/project.py`: loads persisted models before the initial
   background training request.
-- `ranker_server_files/handlers.py`: word-perplexity diagnostics use the same
+- `ranker_server/ranker_server_files/handlers.py`: word-perplexity diagnostics use the same
   scoring-state snapshot as sentence scoring.
 - `/predict` during retraining uses the previous model bundle until the new
   bundle is complete.
@@ -2531,17 +2572,17 @@ Decision:
   `models/tokenization_version.txt` marker or the server retrains.
 
 Implementation:
-- `tagger_files/utils.py`: added `TOKENIZATION_VERSION`,
+- `ranker_server/tagger_files/utils.py`: added `TOKENIZATION_VERSION`,
   `TOKENIZATION_VERSION_FILE`, `strip_outer_punctuation()`, and
   `normalize_lm_text()`.
-- `tagger_files/scorer.py`: sentence-level and legacy morph scoring use
+- `ranker_server/tagger_files/scorer.py`: sentence-level and legacy morph scoring use
   `normalize_lm_text()`.
-- `tagger_files/sentence_ranker.py`: `_perplexity()` uses `normalize_lm_text()`;
+- `ranker_server/tagger_files/sentence_ranker.py`: `_perplexity()` uses `normalize_lm_text()`;
   persisted-model loading checks the tokenization marker; all successful training
   paths write it.
-- `tagger_files/trainer.py`: all Morfessor/SPM tokenizer and KenLM corpora use
+- `ranker_server/tagger_files/trainer.py`: all Morfessor/SPM tokenizer and KenLM corpora use
   `normalize_lm_text()`.
-- `ranker_server_files/handlers.py`: `_word_perplexities()` strips outer
+- `ranker_server/ranker_server_files/handlers.py`: `_word_perplexities()` strips outer
   punctuation, logs the cleaned word, and skips punctuation-only tokens.
 - `README.md`: documents punctuation-free LM tokenization and model-marker
   retraining.
@@ -2557,7 +2598,7 @@ Tests:
   markers force retraining.
 - Verification:
   ```bash
-  PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest discover -s ranker_server/tests -p 'test_*.py' -v
   ```
 
 Acceptance:
@@ -2588,7 +2629,7 @@ Design:
   `success` (processed).
 - Pending work is derived in memory from `import.json` minus all item rows.
 - No queue table, no pointer, no migration seed, no pruning.
-- `Dockerfile.ranker` installs `libsqlite3-0` and `sqlite3`; Python uses the
+- `ranker_server/ranker_server_files/Dockerfile.ranker` installs `libsqlite3-0` and `sqlite3`; Python uses the
   stdlib `sqlite3` module.
 - Remove `sync_dispatched` entirely.
 - `get_next_batch()` claims work and never trains.
@@ -2707,12 +2748,12 @@ Export:
   next to the backlog reload control and toast success/failure.
 
 Files:
-- `ranker_server_files/manual_corpus_sqlite.py` — new repository.
-- `ranker_server_files/manual_corpus.py` — dirty-set buffered store and export.
-- `ranker_server_files/project.py` — DB path and DB load.
-- `ranker_server_files/handlers.py` — `handle_export`.
-- `ranker_server.py` — project-scoped export route.
-- `tests/test_ranker_server_v2.py`, `tests/test_e2e_alignment.py` — seed SQLite,
+- `ranker_server/ranker_server_files/manual_corpus_sqlite.py` — new repository.
+- `ranker_server/ranker_server_files/manual_corpus.py` — dirty-set buffered store and export.
+- `ranker_server/ranker_server_files/project.py` — DB path and DB load.
+- `ranker_server/ranker_server_files/handlers.py` — `handle_export`.
+- `ranker_server/ranker_server.py` — project-scoped export route.
+- `ranker_server/tests/test_ranker_server_v2.py`, `ranker_server/tests/test_e2e_alignment.py` — seed SQLite,
   not JSON.
 - `/workspace/text-tagger/server.py`, `static/index.html`, `test_server.py` —
   export proxy and UI.
@@ -2765,7 +2806,7 @@ Decisions:
   marks one transaction successful, and returns `count` plus `indices`.
 - `relative_path` is `""` for flat files and a slash-separated directory prefix
   such as `2014/books` for nested files; it never contains `file_name`.
-- `skip.json` stays keyed by the full relative file path.
+- `initial_etl_raw_corpus/skip.json` stays keyed by the full relative file path.
 - No migration or compatibility shim. Existing derived/ranker/text-tagger data
   must be recreated.
 - Export keeps `<project>/manual_tagged_corpus.json`, returns `entries`, and
@@ -2786,9 +2827,9 @@ Implementation:
   still rejecting empty `file_name`.
 - Text-tagger starts `serve_forever()` before `/setup`, calls `/push` once,
   downloads `/api/export` as a Blob, and shows `X-Export-Count`.
-- Regenerated `registry.json`, `raw_corpus_v2.json`,
-  `dehyphenised_corpus_v2.json`, `deromanised_corpus_v2.json`, and
-  `labelstudio_import_v2.json` (155 files, 44,348 tasks, all flat files use
+- Regenerated `initial_etl_raw_corpus/registry.json`, `initial_etl_raw_corpus/raw_corpus_v2.json`,
+  `initial_etl_raw_corpus/dehyphenised_corpus_v2.json`, `initial_etl_raw_corpus/deromanised_corpus_v2.json`, and
+  `initial_etl_raw_corpus/labelstudio_import_v2.json` (155 files, 44,348 tasks, all flat files use
   `relative_path == ""`).
 
 Verification:
@@ -2886,7 +2927,7 @@ Implementation record:
   creation, metadata/`next_id`, row round-trips, reopen persistence, ignored
   `backlog.json`, and concurrent imports. The legacy JSON migration test and
   score no-op `_save_unlocked` assertion were removed/replaced.
-- Parent `tests/test_e2e_alignment.py` now uses `SqliteBacklogRepository` and
+- Parent `ranker_server/tests/test_e2e_alignment.py` now uses `SqliteBacklogRepository` and
   temporary `.sqlite3` paths.
 - Verification: parent 250 tests OK (1 skipped); text-tagger 94 tests OK;
   `node static/logic.test.js` passes. Docker was not run and no commit was made.
@@ -2914,12 +2955,12 @@ Expected behavior:
   `application/x-ndjson; charset=utf-8`.
 
 Implementation:
-- `ranker_server_files/manual_corpus.py`: added `jsonl_line()` and
+- `ranker_server/ranker_server_files/manual_corpus.py`: added `jsonl_line()` and
   `atomic_write_jsonl()`, and switched `export_with_entries()` to the JSONL
   writer while preserving flush/`rowid` behavior.
-- `ranker_server_files/project.py`: default export path is now
+- `ranker_server/ranker_server_files/project.py`: default export path is now
   `manual_tagged_corpus.jsonl`.
-- `ranker_server_files/handlers.py`: reads the exported file and returns the raw
+- `ranker_server/ranker_server_files/handlers.py`: reads the exported file and returns the raw
   payload with `Content-Type`, `Content-Disposition` (filename from the export
   path), and `X-Export-Count`; no JSON envelope or `entries` field remains.
 - `/workspace/text-tagger/server.py`: pure raw proxy for export. It forwards the
@@ -2931,13 +2972,13 @@ Implementation:
   `downloadNameFromDisposition()` for the browser download name.
 
 Files:
-- `ranker_server_files/manual_corpus.py`
-- `ranker_server_files/project.py`
-- `ranker_server_files/handlers.py`
+- `ranker_server/ranker_server_files/manual_corpus.py`
+- `ranker_server/ranker_server_files/project.py`
+- `ranker_server/ranker_server_files/handlers.py`
 - `/workspace/text-tagger/server.py`
 - `/workspace/text-tagger/static/index.html`
-- `tests/test_ranker_server_v2.py`
-- `tests/test_e2e_alignment.py`
+- `ranker_server/tests/test_ranker_server_v2.py`
+- `ranker_server/tests/test_e2e_alignment.py`
 - `/workspace/text-tagger/test_server.py`
 - `README.md`, `/workspace/text-tagger/README.md`, `GENERAL-PLAN.md`,
   `HANDOFF.md`
@@ -2988,7 +3029,7 @@ Canonical tag shape:
 - Malformed means: non-object tag; missing/empty/non-string `type`; missing,
   bool, non-integer, negative, reversed, or out-of-range offsets; or a
   `candidates` value that is not a list of strings when present.
-- The current `labelstudio_import_v2.json` artifact is clean: 155 files,
+- The current `initial_etl_raw_corpus/labelstudio_import_v2.json` artifact is clean: 155 files,
   44,348 tasks, 78,696 tags, all with offsets and none word-only. No corpus
   regeneration is required for this cleanup.
 - Delete the word-only fixture/assertions from `LoadOrCreateTests`; do not retain
@@ -2996,7 +3037,7 @@ Canonical tag shape:
 
 ### Phase 1 — naive candidates at dispatch
 
-Add `ranker_server_files/tag_candidates.py` with pure helpers for the Romanian
+Add `ranker_server/ranker_server_files/tag_candidates.py` with pure helpers for the Romanian
 mapping (`ș→ş`, `ț→ţ`, `Ș→Ş`, `Ț→Ţ`), dehyphenation, strict validation, and tag
 enrichment and the Phase 2 transition bank.
 
@@ -3065,12 +3106,12 @@ Auto-rejection:
 ### Files likely affected
 
 Parent:
-- `ranker_server_files/tag_candidates.py` — new helper module and Phase 2 bank.
-- `ranker_server_files/project.py` — remove legacy fallback; load-time validation.
-- `ranker_server_files/dispatch.py` — dispatch validation, Phase 1 enrichment,
+- `ranker_server/ranker_server_files/tag_candidates.py` — new helper module and Phase 2 bank.
+- `ranker_server/ranker_server_files/project.py` — remove legacy fallback; load-time validation.
+- `ranker_server/ranker_server_files/dispatch.py` — dispatch validation, Phase 1 enrichment,
   Phase 2 rewrite/lookup.
-- `ranker_server_files/handlers.py` — transition learning from approved webhooks.
-- `tests/test_ranker_server_v2.py` — delete legacy fixture; add validation tests.
+- `ranker_server/ranker_server_files/handlers.py` — transition learning from approved webhooks.
+- `ranker_server/tests/test_ranker_server_v2.py` — delete legacy fixture; add validation tests.
 - New/updated tests for candidate generation, transition bank, dispatch, and e2e.
 - `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
 
@@ -3109,7 +3150,7 @@ Phase 2:
 Parent:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest discover -s ranker_server/tests -p 'test_*.py' -v
 ```
 
 Text-tagger (Phase 2):
@@ -3249,18 +3290,18 @@ Text-tagger:
 ### Files likely affected
 
 Parent:
-- `ranker_server_files/tag_candidates.py` — keep candidate helpers/action grouping;
+- `ranker_server/ranker_server_files/tag_candidates.py` — keep candidate helpers/action grouping;
   remove transition-bank and auto-rejection code.
-- `ranker_server_files/proper_name_bank.py` — new validated-name SQLite store.
-- `ranker_server_files/project.py` — remove transition bank; add validated-name
+- `ranker_server/ranker_server_files/proper_name_bank.py` — new validated-name SQLite store.
+- `ranker_server/ranker_server_files/project.py` — remove transition bank; add validated-name
   bank path/cache/init.
-- `ranker_server_files/dispatch.py` — known-word auto-resolution; proper-name
+- `ranker_server/ranker_server_files/dispatch.py` — known-word auto-resolution; proper-name
   validation before enrichment; remove transition lookup.
-- `ranker_server_files/handlers.py` — remove transition learning/deletion and
+- `ranker_server/ranker_server_files/handlers.py` — remove transition learning/deletion and
   reject logging; add validated-name learning/deletion.
-- `tests/test_ranker_server_v2.py` — known-word resolution, proper-name table,
+- `ranker_server/tests/test_ranker_server_v2.py` — known-word resolution, proper-name table,
   reapproval deletion, cache reload, remove transition tests.
-- `tests/test_e2e_alignment.py` — approval → known-word auto-rewrite; remove
+- `ranker_server/tests/test_e2e_alignment.py` — approval → known-word auto-rewrite; remove
   transition-bank/reject-log expectations.
 - `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
 
@@ -3302,7 +3343,7 @@ Removal:
 Parent:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest discover -s ranker_server/tests -p 'test_*.py' -v
 ```
 
 Text-tagger:
@@ -3402,11 +3443,11 @@ Goal:
 ### Files changed
 
 Parent:
-- `ranker_server_files/dispatch.py` — proper-term validation, retained source
+- `ranker_server/ranker_server_files/dispatch.py` — proper-term validation, retained source
   tags, additive auto tags.
-- `ranker_server_files/handlers.py` — proper-term approval learning.
-- `tests/test_ranker_server_v2.py` — retained-tag and proper-term tests.
-- `tests/test_e2e_alignment.py` — retained source plus auto tag expectation.
+- `ranker_server/ranker_server_files/handlers.py` — proper-term approval learning.
+- `ranker_server/tests/test_ranker_server_v2.py` — retained-tag and proper-term tests.
+- `ranker_server/tests/test_e2e_alignment.py` — retained source plus auto tag expectation.
 - `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
 
 Text-tagger:
@@ -3440,7 +3481,7 @@ Text-tagger:
 Parent:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest discover -s ranker_server/tests -p 'test_*.py' -v
 ```
 
 Text-tagger:
@@ -3492,7 +3533,7 @@ Goal:
 
 ### Scope boundary
 
-No ETL changes. `dehyphenise_v2.py`, `labelstudio_export_v2.py`, `import.json`,
+No ETL changes. `initial_etl_raw_corpus/dehyphenise_v2.py`, `initial_etl_raw_corpus/labelstudio_export_v2.py`, `import.json`,
 and the existing ETL `dehyphenised-auto` tag remain untouched. The new behaviour
 is entirely between ranker dispatch and text-tagger approval/storage.
 
@@ -3596,14 +3637,14 @@ Validated tags feed the approved-form memory, but the mechanisms stay separate.
 ### Files
 
 Parent:
-- `ranker_server_files/manual_corpus.py` — build approved-form memory and
+- `ranker_server/ranker_server_files/manual_corpus.py` — build approved-form memory and
   normalize edited auto tags on manual-corpus writes.
-- `ranker_server_files/project.py` — add `approved_forms`.
-- `ranker_server_files/dispatch.py` — approved-form resolution, conflict
+- `ranker_server/ranker_server_files/project.py` — add `approved_forms`.
+- `ranker_server/ranker_server_files/dispatch.py` — approved-form resolution, conflict
   candidates, whole-group source removal.
-- `ranker_server_files/tag_candidates.py` — new auto tag constant/helper if
+- `ranker_server/ranker_server_files/tag_candidates.py` — new auto tag constant/helper if
   needed.
-- `tests/test_ranker_server_v2.py`, `tests/test_e2e_alignment.py` — coverage.
+- `ranker_server/tests/test_ranker_server_v2.py`, `ranker_server/tests/test_e2e_alignment.py` — coverage.
 - `README.md`, `GENERAL-PLAN.md`, `HANDOFF.md` — docs.
 
 Text-tagger:
@@ -3640,7 +3681,7 @@ Text-tagger:
 Parent:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest discover -s ranker_server/tests -p 'test_*.py' -v
 ```
 
 Text-tagger:
@@ -3757,7 +3798,7 @@ Tag shape:
 ```
 
 Implementation record (2026-12-05):
-- `ranker_server_files/dispatch.py` adds `_new_word_tags()` and calls it after
+- `ranker_server/ranker_server_files/dispatch.py` adds `_new_word_tags()` and calls it after
   `_apply_known_word_rewrites()`. It logs the per-dispatch tag count and
   dictionary size, or a skipped message when `known_words` is empty.
 - `text-tagger/tag_color_config.json` appends `new-word` last as `#8c7a5b`;
@@ -3789,7 +3830,7 @@ Tests:
 Verification:
 ```bash
 cd /workspace/corpus_foundation_2/corpus_foundation
-PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest discover -s ranker_server/tests -p 'test_*.py'
 
 cd /workspace/text-tagger
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s . -p 'test_*.py'
@@ -3804,4 +3845,230 @@ Known assumptions:
   dictionary. Before the first approval, `known_words` is empty and no
   `new-word` tags are emitted.
 - `new-word` is display-only and never enters the ranker manual corpus.
-- No commit is made unless explicitly requested.
+- Committed in parent `29dff16` and text-tagger `a2f8a90`.
+
+## 57. Directory composition refactor (committed; docs updated)
+
+Status: committed in parent `7af7502` on 2026-12-05. This section records the new
+layout and the documentation path update. The same commit moved the canonical
+test suite to `ranker_server/tests/` and updated runtime path assumptions.
+
+Layout:
+- `raw_pdfs/` stays the source input.
+- `initial_etl_raw_corpus/` owns Stages 1-5, ETL config, generated artifacts, and
+  `initial_etl_raw_corpus/build_utils/`.
+- `ranker_server/` owns `ranker_server/ranker_server.py`,
+  `ranker_server/ranker_server_files/`, `ranker_server/tagger_files/`,
+  `ranker_server/lm_validator/`, `ranker_server/tests/`, and
+  `ranker_server/build_utils/`.
+- `exploratory_scripts/` stays standalone.
+- `tagger.py`, `utils.py`, and repository-level docs stay at the repository root.
+
+Documentation updated:
+- `README.md`, `USAGE.md`, `GENERAL-PLAN.md`, `HANDOFF.md`.
+- `initial_etl_raw_corpus/build_utils/README.md`.
+
+Documented path mapping:
+- `text_ingest_pipeline/` -> `initial_etl_raw_corpus/build_utils/`.
+- Root ETL scripts, config, and artifacts -> `initial_etl_raw_corpus/`.
+- `ranker_server.py`, `ranker_server_files/`, `tagger_files/`, and
+  `lm_validator/` -> their counterparts under `ranker_server/`.
+- `tests/` -> `ranker_server/tests/` as the documented canonical test location.
+- Root `Dockerfile` -> `initial_etl_raw_corpus/build_utils/Docker.ingest`;
+  `Dockerfile.ranker` and `Docker-compose.ranker` ->
+  `ranker_server/ranker_server_files/`.
+
+Residual repository state:
+- `ranker_server/tests/` is the canonical tracked test suite.
+- Root `tests/` also remains tracked as an identical duplicate at this point.
+  Do not maintain both; run the canonical nested suite.
+- Runtime path/import assumptions were updated in `7af7502`; no additional §57
+  move is pending for §58.
+
+## 58. Approved word-bank export + ETL false-romanism auto-resolution (implemented; verified)
+
+Status: selected and designed on 2026-12-05 after the §57 documentation pass,
+then implemented and verified on 2026-12-05. This section replaces the rough §24
+idea. Parent suite: 269 tests OK (1 skipped); text-tagger: 97 tests OK; Node
+logic tests pass. No Docker run.
+
+Goal:
+- Export the approved manual corpus together with the two banks that let the ETL
+  preserve confirmed hyphenation and auto-resolve confirmed false romanianisms.
+- Feed operator-confirmed Gagauz spellings back into Stage 4 on the next corpus
+  run without manually editing the corpus.
+- Keep `deromanised-auto` purely informational so it never creates review work.
+
+### 58.1 Export contract
+
+`POST /<project_id>/export` returns one ZIP attachment containing:
+
+- `manual_tagged_corpus.jsonl` — the existing approved-and-rejected JSONL export.
+- `known_hyphenated_words.txt` — approved corrected hyphenated terms.
+- `known_false_romanianisms.txt` — approved corrected Gagauz forms confirmed
+  from false-romanism candidates.
+
+The browser still downloads from the upstream `Content-Disposition`; text-tagger
+does not build or name the bundle. The ZIP replaces the current raw JSONL
+response, so the existing export tests and README/API docs must be updated.
+
+Only approved records are eligible: `is_approved_entry()` must be true. Rejected
+and unapproved rows are excluded. A rebuild from SQLite therefore automatically
+drops entries that were rejected or edited away.
+
+Both banks use one term per line, skip empty terms, preserve the first accepted
+spelling, deduplicate by `casefold()`, and sort deterministically
+(`casefold()`, then original spelling).
+
+### 58.2 `known_hyphenated_words.txt`
+
+Extract approved corrected spans whose final text contains `-` from
+hyphen-related tags. Use an allowlist rather than every hyphen-containing tag:
+`hyphenised`, `hyphenated-multi-variant`, `hyphenised-reduplication`,
+`hyphenised-auto-ranker`, `proper-name`, `proper-term`,
+`proper-name-validated`, and `proper-term-validated`. Skip URL/email/phone and
+other purely informational tag types.
+
+This bank continues to feed
+`initial_etl_raw_corpus/dehyphenise_files/known_hyphenated_words.txt`.
+
+### 58.3 `known_false_romanianisms.txt`
+
+This bank stores the **corrected final Gagauz spelling**, not the original
+Romanian-diacritic source. Example:
+
+- Candidate entering ETL: `sțenariada`
+- Operator correction: `sţenariada`
+- Bank line: `sţenariada`
+
+Extraction rules:
+- Only approved records.
+- Only tags whose type is `romanism` (the ranker converts an edited
+  `deromanised-auto-ranker` into this manual type on approval).
+- The tag must have a non-empty `source_word`.
+- The corrected span must differ from `source_word`; unchanged tags are not
+  confirmed corrections.
+- Export the corrected span from the approved text.
+- Do not require `map_romanisms(source_word) == corrected_span`; the bank is a
+  set of confirmed Gagauz forms, and Stage 4 normalizes both sides before
+  matching. A correction that is not reachable through normalization is inert,
+  not harmful.
+
+Store the file at
+`initial_etl_raw_corpus/deromanise_files/known_false_romanianisms.txt`. A missing
+file means an empty bank, matching the existing hyphenation-bank behavior.
+
+### 58.4 Stage 4 matching and replacement
+
+`deromanise_v2.py` currently:
+- gathers text words containing Romanian `ș/ț` plus existing `romanism` tags;
+- computes `corrected = map_romanisms(word)`;
+- replaces only when `corrected.lower()` is already in the corpus vocabulary;
+- otherwise adds a `romanism` tag.
+
+Add a bank lookup before the existing known-word check:
+
+1. Load the false-romanism bank and build a normalized lookup:
+   `map_romanisms(line).casefold()`.
+2. For each candidate, compute `corrected = map_romanisms(word)` and
+   `key = corrected.casefold()`.
+3. If `key` is in the normalized bank:
+   - replace every whole-word occurrence of `word` with `corrected`;
+   - retarget existing tags from `word` to `corrected`;
+   - remove `romanism` from the corrected word;
+   - add `deromanised-auto` to the corrected word;
+   - increment a `false_romanism_found` / `deromanised_auto` stat;
+   - continue to the next candidate.
+4. Otherwise use the existing corpus-vocabulary replacement and `romanism`
+   fallback unchanged.
+
+Normalizing both the bank and the candidate is required for mixed spellings. A
+candidate such as `şțenariadă` maps to `şţenariadă`, so it still matches a bank
+entry that is already fully Gagauz.
+
+Bank hits intentionally override the corpus-vocabulary rule: the point of the
+bank is to confirm the word even when the corrected whole form is not yet in the
+corpus.
+
+Add `deromanised-auto` to `_INFO_TAG_TYPES` so `drop_stale_tags()` preserves it
+on reruns. Extend the idempotency/stat retention logic so a rerun with zero new
+work does not overwrite the previous bank-hit stats. Apply the tag only to bank
+hits; do not change the tagging behavior of ordinary corpus-vocabulary
+replacements.
+
+### 58.5 Stage 5 and text-tagger
+
+- Add `deromanised-auto` to Stage 5 `_TAG_TYPES` so stats recognize it.
+- Add a text-tagger color entry and `DEFAULT_TAG_COLORS` mirror for
+  `deromanised-auto`; use a muted informational color distinct from
+  `deromanised-auto-ranker`.
+- Keep `deromanised-auto` out of `action_required` and out of `drop_on_send`.
+- Do not add it to the ranker auto-ranker tag sets. Ranker candidate generation
+  ignores it; it remains an informational passthrough tag.
+- Text-tagger changes live in the separate `/workspace/text-tagger` repository
+  and require the usual explicit scope approval.
+
+### 58.6 Files likely affected
+
+- `ranker_server/ranker_server_files/manual_corpus.py` — approved filtering,
+  bank extraction, normalized bank lines, ZIP-ready payload or helper.
+- `ranker_server/ranker_server_files/handlers.py` — ZIP response, filename,
+  content type, and export headers.
+- `initial_etl_raw_corpus/deromanise_v2.py` — bank loader, normalized matching,
+  auto-replacement, info tag, stats, idempotency.
+- `initial_etl_raw_corpus/labelstudio_export_v2.py` — `_TAG_TYPES`.
+- `ranker_server/tests/test_ranker_server_v2.py` — export ZIP and bank tests.
+- `ranker_server/tests/test_deromanise_v2.py` — bank matching and rerun tests.
+- `ranker_server/tests/test_labelstudio_export_v2.py` — tag stats coverage.
+- `/workspace/text-tagger/tag_color_config.json`,
+  `/workspace/text-tagger/server.py`, and their tests/config docs.
+- `README.md` / `USAGE.md` export documentation when implemented.
+
+### 58.7 Tests
+
+Export:
+- Approved-only rows populate both banks; rejected rows never appear.
+- `sțenariada -> sţenariada` writes `sţenariada` to the false-romanism bank and
+  does not write `sțenariada`.
+- Unchanged `romanism` tags are excluded.
+- Case-insensitive dedupe preserves the first spelling.
+- Hyphenated bank extraction includes the allowed tag types and excludes
+  URL/email/phone.
+- ZIP contains exactly the three expected names and the JSONL still matches the
+  approved-plus-rejected corpus export.
+- Missing/empty tags and invalid spans are skipped safely.
+
+ETL:
+- A fully Romanian candidate and a mixed-diacritic candidate both normalize to
+  the same bank key and auto-replace.
+- A bank hit overrides an unknown corpus-vocabulary form.
+- Bank hit removes `romanism`, adds `deromanised-auto`, and preserves other tags.
+- A non-bank candidate keeps the existing `known_words` and `romanism` behavior.
+- Missing bank file is safe.
+- A rerun is idempotent: no duplicate tags, no stat loss, no text churn.
+- `deromanised-auto` is retained by stale-tag cleanup and emitted by Stage 5.
+
+### 58.8 Verification
+
+```bash
+cd /workspace/corpus_foundation_2/corpus_foundation
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server \
+  python3 -B -m unittest discover -s ranker_server/tests -p 'test_*.py'
+
+cd /workspace/text-tagger
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s . -p 'test_*.py'
+node static/logic.test.js
+```
+
+Docker CLI is unavailable in this environment; do not rely on image builds for
+verification.
+
+### 58.9 Explicit non-goals / residual decisions
+
+- No provenance columns in the bank files.
+- No rejection rollback beyond rebuilding the export from current approved rows.
+- No change to ordinary Stage 4 `known_words` auto-corrections.
+- No change to ranker scoring, training, or action-tag counts.
+- The bank file is the Gagauz target-form bank; it is not a source-to-target pair
+  file. Arbitrary corrections not reachable through `map_romanisms()` are
+  exported as confirmed Gagauz forms but may not match future candidates.
