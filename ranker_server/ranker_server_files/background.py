@@ -34,50 +34,54 @@ def train_project_models(project):
         project.name, phase, import_count, len(approved), all_reviewed,
     )
 
-    if not approved and project.ranker.has_trained_pair():
-        logger.info(
-            "[%s] No approved sentences; keeping last trained Morfessor+KenLM pair",
-            project.name,
-        )
-        return
+    tokenizer_texts = project.tokenizer_texts()
 
     final_ready = phase == "bootstrap" and all_reviewed
     if final_ready and approved:
         started = time.time()
         logger.info(
-            "[%s] Final approved-only training starting on %s approved sentences",
-            project.name, len(approved),
+            "[%s] Final approved-only training starting: %s tokenizer sentences, "
+            "%s approved LM sentences",
+            project.name, len(tokenizer_texts), len(approved),
         )
-        project.ranker._train_approved_only(approved)
+        project.ranker._train_approved_only(tokenizer_texts, approved)
         project.set_model_phase("approved_only")
         logger.info(
-            "[%s] Final approved-only training completed on %s approved sentences in %.2fs",
-            project.name, len(approved), time.time() - started,
+            "[%s] Final approved-only training completed on %s tokenizer sentences and "
+            "%s approved LM sentences in %.2fs",
+            project.name, len(tokenizer_texts), len(approved),
+            time.time() - started,
         )
         return
 
     if phase == "approved_only":
-        if approved:
-            started = time.time()
+        if not tokenizer_texts and not approved:
+            project.ranker._clear_selected_models()
             logger.info(
-                "[%s] Approved-only training starting on %s approved sentences",
-                project.name, len(approved),
+                "[%s] Approved-only phase has no tokenizer or approved sentences; "
+                "cleared trained models", project.name,
             )
-            project.ranker._train_approved_only(approved)
-            logger.info(
-                "[%s] Approved-only training completed on %s approved sentences in %.2fs",
-                project.name, len(approved), time.time() - started,
-            )
-        else:
-            logger.info(
-                "[%s] Approved-only phase has no approved sentences and no trained pair; "
-                "skipping training", project.name,
-            )
+            return
+        started = time.time()
+        logger.info(
+            "[%s] Approved-only training starting: %s tokenizer sentences, "
+            "%s approved LM sentences",
+            project.name, len(tokenizer_texts), len(approved),
+        )
+        project.ranker._train_approved_only(tokenizer_texts, approved)
+        logger.info(
+            "[%s] Approved-only training completed on %s tokenizer sentences and "
+            "%s approved LM sentences in %.2fs",
+            project.name, len(tokenizer_texts), len(approved),
+            time.time() - started,
+        )
         return
 
-    tokenizer_texts = project.tokenizer_texts()
     if not tokenizer_texts:
-        logger.info("[%s] No tokenizer sentences; skipping training", project.name)
+        project.ranker._clear_selected_models()
+        logger.info(
+            "[%s] No tokenizer sentences; cleared trained models", project.name,
+        )
         return
 
     started = time.time()

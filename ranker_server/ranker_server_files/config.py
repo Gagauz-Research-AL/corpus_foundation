@@ -15,6 +15,17 @@ def _parse_bool_env(name, default):
     )
 
 
+def _parse_choice_env(name, default, choices):
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value not in choices:
+        allowed = ", ".join(sorted(choices))
+        raise ValueError(f"{name} must be one of {allowed}; got {raw!r}")
+    return value
+
+
 def _parse_positive_int_env(name, default):
     raw = os.environ.get(name)
     if raw is None:
@@ -32,6 +43,7 @@ RANKER_PROJECTS_DIR = os.environ.get("RANKER_PROJECTS_DIR", "ranker_projects")
 LABEL_STUDIO_URL = os.environ.get("LABEL_STUDIO_URL", "http://localhost:8080")
 LABEL_STUDIO_API_KEY = os.environ.get("LABEL_STUDIO_API_KEY", "")
 RANKER_PORT = int(os.environ.get("RANKER_PORT", "9090"))
+RANKER_TOKENIZER = _parse_choice_env("RANKER_TOKENIZER", "morph", {"morph", "spm"})
 DEFAULT_BATCH_SIZE = 5
 DEBUG_WORD_PERPLEXITY = os.environ.get(
     "RANKER_DEBUG_WORD_PERPLEXITY", ""

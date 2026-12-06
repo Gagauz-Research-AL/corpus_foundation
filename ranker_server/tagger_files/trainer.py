@@ -50,6 +50,9 @@ class SentenceTrainer:
     def load_klm(self, path):
         return kenlm.Model(path)
 
+    def load_spm(self, path):
+        return spm.SentencePieceProcessor(model_file=path)
+
     def train_morfessor_from_texts(self, texts):
         logger.info("Starting Morfessor tokenizer training on %s sentences", len(texts))
         started = time.time()

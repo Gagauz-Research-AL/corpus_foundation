@@ -11,6 +11,7 @@ from ranker_server_files.config import (
     MANUAL_CORPUS_BUFFERED_MODE,
     MANUAL_CORPUS_FLUSH_SECONDS,
     RANKER_PROJECTS_DIR,
+    RANKER_TOKENIZER,
 )
 from ranker_server_files.dispatch_tx import SourceIdentity
 from ranker_server_files.manual_corpus import (
@@ -215,20 +216,26 @@ class ProjectState:
 
     def tokenizer_texts(self):
         approved_by_key = {}
+        reviewed_keys = set()
         for entry in self.tagged_data:
-            if not is_approved_entry(entry):
-                continue
             key = identity_key(entry)
-            if key is not None:
+            if key is None:
+                continue
+            reviewed_keys.add(key)
+            if is_approved_entry(entry):
                 approved_by_key[key] = strip_tags(entry["corrected"])
 
         texts = []
         override_count = 0
+        excluded_count = 0
         for sentence in self._sentences:
             key = identity_key(sentence)
             if key is not None and key in approved_by_key:
                 clean = approved_by_key[key]
                 override_count += 1
+            elif key is not None and key in reviewed_keys:
+                excluded_count += 1
+                continue
             else:
                 clean = strip_tags(sentence.get("text", ""))
             if clean.strip():
@@ -236,8 +243,9 @@ class ProjectState:
 
         logger.info(
             "[%s] Tokenizer corpus: %s import sentences, %s approved overrides, "
-            "%s training sentences",
-            self.name, len(self._sentences), override_count, len(texts),
+            "%s rejected/skipped excluded, %s training sentences",
+            self.name, len(self._sentences), override_count, excluded_count,
+            len(texts),
         )
         return texts
 
@@ -299,6 +307,7 @@ class ProjectRegistry:
             limit_first_file=False,
             retrain_every=project.config.get("batch_size", DEFAULT_BATCH_SIZE),
             models_dir=project.models_dir,
+            tokenizer=RANKER_TOKENIZER,
         )
         load_models = getattr(project.ranker, "load_persisted_models", None)
         if load_models is not None:

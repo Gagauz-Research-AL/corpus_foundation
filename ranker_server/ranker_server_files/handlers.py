@@ -466,8 +466,10 @@ def handle_predict(project_name):
         else:
             score = project.ranker.score_sentence(raw_text, project.known_words)
         if DEBUG_WORD_PERPLEXITY:
-            logger.info("[%s] predict sentence: %s", project_name, raw_text[:20])
-            logger.info("[%s] predict score: %s", project_name, score)
+            logger.info(
+                "[%s] predict sentence: %s score: %s",
+                project_name, raw_text[:20], score,
+            )
             entries = _word_perplexities(raw_text, project.ranker)
             logger.info(
                 "[%s] word perplexity: %s",

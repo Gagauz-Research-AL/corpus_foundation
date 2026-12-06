@@ -584,7 +584,7 @@ Flask server implementing the Label Studio Machine Learning backend. Provides re
 
 **Durable dispatch state:** Each project keeps its dispatch registry in `<project>/dispatch.sqlite3` (SQLite, WAL mode). One transaction represents one dispatched batch; item identities are `(file_name, relative_path, page_nr, sentence_index)`. `in_progress` and `fail` are unprocessed, `success` is processed, and pending work is derived from `import.json` minus every claimed identity. Failed transactions retry every 5 seconds with the same transaction ID, including interrupted `in_progress` work after restart. The ranker no longer reconciles dispatch state by listing Label Studio tasks.
 
-Training is phase-aware. During bootstrap, Morfessor learns from non-empty `import.json` sentences with approved corrections overriding matching identities, while KenLM learns only from approved sentences. Once every import identity has a manual record (approved or rejected), the server runs the final approved-only retrain: Morfessor and SentencePiece tokenizers plus both KenLM models are built from approved data. The project then stays in `approved_only` mode in `config.json`, and later corrections retrain both tokenizers approved-only. SentencePiece remains debug-only and is never used for scoring. If approved data becomes empty after a trained pair exists, the last pair is kept.
+Training uses one selected tokenizer per server process. Set `RANKER_TOKENIZER` to `morph` (default) or `spm` before starting the server; changing it requires a restart and a retrain. On every rebuild, the selected tokenizer learns from non-empty `import.json` sentences; approved corrections replace matching identities, identities with rejected/skipped manual records are excluded, and unreviewed identities stay in. KenLM learns only from approved sentences. Once every import identity has a manual record (approved or rejected/skipped) and approved text exists, the server runs the final approved-only retrain and sets `model_phase` to `approved_only` in `config.json`. Later corrections use the same tokenizer corpus and approved-only KenLM rules. `model_phase` is lifecycle metadata and does not select the tokenizer corpus. If approved data becomes empty, no stale KenLM is kept: the old LM is removed and the tokenizer is rebuilt from remaining unreviewed imports. If no tokenizer sentences remain, the model artifacts are cleared and scoring uses the novelty fallback.
 
 LM tokenization strips outer ASCII punctuation from each whitespace token before number normalization, tokenizer training, and LM training. Internal marks such as `19-da`, `2024-cı`, apostrophes, and URL/email punctuation are retained. The original sentence text is never modified. Scoring and training use the same normalization, so changing it requires a fresh retrain.
 
@@ -596,9 +596,9 @@ LM tokenization strips outer ASCII punctuation from each whitespace token before
 
 **Validated proper names:** Approvals of `proper-name` / `proper-name-validated` / `proper-term` / `proper-term-validated` spans that contain `-` or whose deromanised form differs are stored exactly (case-sensitive) in `<project>/validated_proper_names.sqlite3` (WAL, `synchronous=NORMAL`, busy timeout). Re-approval replaces that sentence identity's names, while rejection and unapprove delete them. Before candidate enrichment, an exact-case match is retagged as `proper-name-validated` or `proper-term-validated` according to the incoming tag type, its candidates are cleared, and the text is left untouched; casing variants and newly seen names still receive normal candidates. The bank starts empty and is loaded into memory at project startup.
 
-On restart, the server loads the persisted Morfessor model and Morfessor KenLM before starting the background retrain, so `/predict` keeps working while new models train. Persisted models are accepted only when `models/tokenization_version.txt` matches the current tokenization version; missing or mismatched markers force a retrain. Retraining writes to a staging directory and publishes the artifacts only after successful training. The new Morfessor/KenLM scoring bundle is swapped atomically; failed training leaves the previous bundle active. SPM is not loaded for scoring.
+On restart, the server loads the persisted tokenizer and KenLM pair for the selected `RANKER_TOKENIZER` before starting the background retrain, so `/predict` keeps working while new models train. Persisted models are accepted only when `models/tokenization_version.txt` matches the current tokenization version; missing or mismatched markers force a retrain. Retraining writes to a staging directory and publishes the artifacts only after successful training. The new tokenizer/KenLM scoring bundle is swapped atomically; failed training leaves the previous bundle active.
 
-Tokenizer artifacts are written under `<project>/models/`: SentencePiece uses `sp.model` / `sp.vocab`, Morfessor uses `morfessor.pickle`, and KenLM uses `klm*.arpa` / `klm*.bin`. Bootstrap trains only Morfessor; final/approved-only training also produces the SentencePiece artifacts for debugging. Morfessor remains the scoring tokenizer.
+Tokenizer artifacts are written under `<project>/models/`: SentencePiece uses `sp.model` / `sp.vocab` and `klm.bin`, Morfessor uses `morfessor.pickle` and `klm_morph.bin`. Only the selected tokenizer bundle is trained and scored; the other bundle is not produced. Every rebuild trains the selected tokenizer on the current tokenizer corpus and its KenLM on approved text only. When approved text is empty, the KenLM artifact is removed; when the tokenizer corpus is also empty, the selected model artifacts are cleared.
 
 ```bash
 python3 ranker_server/ranker_server.py
@@ -625,6 +625,7 @@ python3 ranker_server/ranker_server.py
 | `LABEL_STUDIO_API_KEY` | `""` | Label Studio API key for SDK authentication |
 | `RANKER_PORT` | `9090` | Server listen port |
 | `RANKER_PROJECTS_DIR` | `ranker_projects` | Directory containing per-project config and data |
+| `RANKER_TOKENIZER` | `morph` | Scoring/training tokenizer: `morph` or `spm`; restart and retrain after changing |
 | `RANKER_MANUAL_CORPUS_BUFFERED_MODE` | `false` | Buffer manual-corpus writes in memory and flush on a fixed interval; intended for development only |
 | `RANKER_MANUAL_CORPUS_FLUSH_SECONDS` | `60` | Positive flush interval for buffered mode; invalid values fail startup |
 
@@ -703,10 +704,12 @@ to missing imports but still count toward import-review coverage.
 
 After each upsert, `known_words` and the corrected-text cache
 `ranker._tagged_texts` are rebuilt from approved records so approve→reject and
-reject→approve transitions stay consistent. Bootstrap training uses
-`ProjectState.tokenizer_texts()` for Morfessor and
-`ProjectState.approved_texts()` for KenLM; final/approved-only training uses
-approved text for both tokenizers and both LMs.
+reject→approve transitions stay consistent. Every rebuild uses
+`ProjectState.tokenizer_texts()` for the selected tokenizer and
+`ProjectState.approved_texts()` for its KenLM. `tokenizer_texts()` keeps
+unreviewed imports, replaces approved identities with their corrected text, and
+excludes rejected/skipped identities. When approved text is empty, the old LM is
+removed; when no tokenizer text remains, the model artifacts are cleared.
 
 The SQLite row stores internal `created_at` and `updated_at` timestamps for
 debugging; neither is included in the JSONL export. The legacy CLI `tagger.py`

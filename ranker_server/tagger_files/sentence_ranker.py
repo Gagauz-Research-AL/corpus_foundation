@@ -191,15 +191,23 @@ class SentenceRanker:
 
     def load_persisted_models(self):
         self._recover_models_dir_publish()
-        morfessor_path = os.path.join(self._models_dir, "morfessor.pickle")
-        klm_path = os.path.join(self._models_dir, "klm_morph.bin")
         if not self._has_current_tokenization_marker():
             return False
-        if not (os.path.exists(morfessor_path) and os.path.exists(klm_path)):
+        if self._tokenizer == "spm":
+            tokenizer_path = os.path.join(self._models_dir, "sp.model")
+            klm_path = os.path.join(self._models_dir, "klm.bin")
+        else:
+            tokenizer_path = os.path.join(self._models_dir, "morfessor.pickle")
+            klm_path = os.path.join(self._models_dir, "klm_morph.bin")
+        if not (os.path.exists(tokenizer_path) and os.path.exists(klm_path)):
             return False
         try:
-            morfessor = self._trainer.load_morfessor(morfessor_path)
-            klm_morph = self._trainer.load_klm(klm_path)
+            if self._tokenizer == "spm":
+                sp = self._trainer.load_spm(tokenizer_path)
+                klm = self._trainer.load_klm(klm_path)
+            else:
+                morfessor = self._trainer.load_morfessor(tokenizer_path)
+                klm_morph = self._trainer.load_klm(klm_path)
         except Exception:
             logger.exception(
                 "Could not load persisted models from %s; retraining",
@@ -207,10 +215,18 @@ class SentenceRanker:
             )
             return False
         with self._model_lock:
-            self._morfessor = morfessor
-            self._klm_morph = klm_morph
+            if self._tokenizer == "spm":
+                self._sp = sp
+                self._klm = klm
+            else:
+                self._morfessor = morfessor
+                self._klm_morph = klm_morph
             self._use_perplexity = True
-        logger.info("Loaded persisted Morfessor and KenLM from %s", self._models_dir)
+        logger.info(
+            "Loaded persisted %s tokenizer and KenLM from %s",
+            "SPM" if self._tokenizer == "spm" else "Morfessor",
+            self._models_dir,
+        )
         return True
 
     def _swap_morph_models(self, morfessor, klm_morph):
@@ -219,13 +235,11 @@ class SentenceRanker:
             self._klm_morph = klm_morph
             self._use_perplexity = klm_morph is not None
 
-    def _swap_all_models(self, morfessor, sp, klm_morph, klm):
+    def _swap_spm_models(self, sp, klm):
         with self._model_lock:
-            self._morfessor = morfessor
             self._sp = sp
-            self._klm_morph = klm_morph
             self._klm = klm
-            self._use_perplexity = klm_morph is not None
+            self._use_perplexity = klm is not None
 
     def add_tagged(self, text):
         self._tagged_texts.append(strip_tags(text))
@@ -263,49 +277,76 @@ class SentenceRanker:
 
     def has_trained_pair(self):
         with self._model_lock:
+            if self._tokenizer == "spm":
+                return self._sp is not None and self._klm is not None
             return self._morfessor is not None and self._klm_morph is not None
 
-    def _train_bootstrap(self, tokenizer_texts, approved_texts):
+    def _train_selected_bundle(self, tokenizer_texts, approved_texts):
+        if not tokenizer_texts:
+            self._clear_selected_models()
+            return
+
         staging_dir = self._new_staging_dir()
         try:
             trainer = self._new_trainer(staging_dir)
-            morfessor = trainer.train_morfessor_from_texts(tokenizer_texts)
-            klm_morph = None
-            if approved_texts:
-                klm_morph = trainer.train_morfessor_lm(approved_texts)
-            remove_names = (
-                () if klm_morph is not None
-                else ("klm_morph.bin", "klm_morph.arpa")
-            )
-            self._publish_staging(staging_dir, remove_names=remove_names)
+            if self._tokenizer == "spm":
+                sp = trainer.train_spm_from_texts(tokenizer_texts)
+                klm = (
+                    trainer.train_spm_lm(approved_texts)
+                    if approved_texts else None
+                )
+                remove_names = (
+                    () if klm is not None else ("klm.bin", "klm.arpa")
+                )
+                self._publish_staging(staging_dir, remove_names=remove_names)
+            else:
+                morfessor = trainer.train_morfessor_from_texts(tokenizer_texts)
+                klm_morph = (
+                    trainer.train_morfessor_lm(approved_texts)
+                    if approved_texts else None
+                )
+                remove_names = (
+                    () if klm_morph is not None
+                    else ("klm_morph.bin", "klm_morph.arpa")
+                )
+                self._publish_staging(staging_dir, remove_names=remove_names)
         finally:
             shutil.rmtree(staging_dir, ignore_errors=True)
-        self._swap_morph_models(morfessor, klm_morph)
-        self._scorer.update_morph_stats(
-            tokenizer_texts, morfessor, self._models_dir,
-        )
+        if self._tokenizer == "spm":
+            self._swap_spm_models(sp, klm)
+        else:
+            self._swap_morph_models(morfessor, klm_morph)
+            self._scorer.update_morph_stats(
+                tokenizer_texts, morfessor, self._models_dir,
+            )
 
-    def _train_approved_only(self, approved_texts):
+    def _clear_selected_models(self):
         staging_dir = self._new_staging_dir()
         try:
-            trainer = self._new_trainer(staging_dir)
-            morfessor = trainer.train_morfessor_from_texts(approved_texts)
-            sp = trainer.train_spm_from_texts(approved_texts)
-            klm_morph = trainer.train_morfessor_lm(approved_texts)
-            klm = trainer.train_spm_lm(approved_texts)
             self._publish_staging(staging_dir)
         finally:
             shutil.rmtree(staging_dir, ignore_errors=True)
-        self._swap_all_models(morfessor, sp, klm_morph, klm)
-        self._scorer.update_morph_stats(
-            approved_texts, morfessor, self._models_dir,
-        )
+        with self._model_lock:
+            if self._tokenizer == "spm":
+                self._sp = None
+                self._klm = None
+            else:
+                self._morfessor = None
+                self._klm_morph = None
+            self._use_perplexity = False
+
+    def _train_bootstrap(self, tokenizer_texts, approved_texts):
+        self._train_selected_bundle(tokenizer_texts, approved_texts)
+
+    def _train_approved_only(self, tokenizer_texts, approved_texts):
+        self._train_selected_bundle(tokenizer_texts, approved_texts)
 
     def score_sentence_details(self, text, known_words_set):
         state = self.get_scoring_state()
         return self._scorer.score_sentence_details(
             text, known_words_set, state["use_perplexity"],
             state["klm_morph"], state["morfessor"],
+            tokenizer=state["tokenizer"], sp=state["sp"], klm=state["klm"],
         )
 
     def score_sentence(self, text, known_words_set):

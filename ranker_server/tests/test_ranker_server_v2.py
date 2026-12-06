@@ -134,6 +134,7 @@ class _FakeRanker:
         self.trained_approved = []
         self.trained_phase = None
         self._has_trained_pair = False
+        self.clear_count = 0
         self.load_persisted_calls = 0
 
     def load_persisted_models(self):
@@ -155,12 +156,16 @@ class _FakeRanker:
         self.trained_phase = "bootstrap"
         self._has_trained_pair = bool(approved_texts)
 
-    def _train_approved_only(self, approved_texts):
+    def _train_approved_only(self, tokenizer_texts, approved_texts):
         self.train_count += 1
-        self.trained_texts = list(approved_texts)
+        self.trained_texts = list(tokenizer_texts)
         self.trained_approved = list(approved_texts)
         self.trained_phase = "approved_only"
-        self._has_trained_pair = True
+        self._has_trained_pair = bool(approved_texts)
+
+    def _clear_selected_models(self):
+        self.clear_count += 1
+        self._has_trained_pair = False
 
 
 class LoadOrCreateTests(unittest.TestCase):
@@ -598,6 +603,24 @@ class LoadOrCreateTests(unittest.TestCase):
         self.assertTrue(loaded._initial_training_started)
         self.assertFalse(loaded.begin_initial_training())
 
+    def test_project_passes_configured_tokenizer_to_ranker(self):
+        tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp), \
+                    mock.patch.object(project, "RANKER_TOKENIZER", "spm"), \
+                    mock.patch.object(project, "SentenceRanker") as ranker_cls:
+                ranker_cls.return_value = _FakeRanker()
+                project.ProjectRegistry().load_or_create("Demo")
+
+        self.assertEqual(ranker_cls.call_args.kwargs["tokenizer"], "spm")
+
     def test_before_initial_training_scoring_uses_novelty_then_formula(self):
         tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
 
@@ -701,7 +724,6 @@ class LoadOrCreateTests(unittest.TestCase):
             state.tokenizer_texts(),
             [
                 "Corrected one.",
-                "Rejected import two.",
                 "Approved third.",
             ],
         )
@@ -710,6 +732,18 @@ class LoadOrCreateTests(unittest.TestCase):
             ["Corrected one.", "Approved third."],
         )
         self.assertTrue(state.all_import_reviewed())
+
+    def test_tokenizer_corpus_keeps_unreviewed_imports(self):
+        state = project.ProjectState("Demo")
+        state._sentences = [{
+            "text": "Unreviewed import.",
+            "file_name": "book.pdf",
+            "relative_path": "nested/book.pdf",
+            "page_nr": 2,
+            "sentence_index": 1,
+        }]
+
+        self.assertEqual(state.tokenizer_texts(), ["Unreviewed import."])
 
     def test_unmatched_approved_entries_raise_before_training(self):
         state = project.ProjectState("Demo")
@@ -2415,11 +2449,12 @@ class PredictPerplexityLoggingTests(unittest.TestCase):
         self.assertEqual(response["results"][0]["score"], 0.5)
         logged = [call.args for call in log.call_args_list]
         self.assertTrue(any(
-            args[0] == "[%s] predict sentence: %s"
+            args[0] == "[%s] predict sentence: %s score: %s"
             and args[2] == raw_text[:20]
+            and args[3] == 0.5
             for args in logged
         ))
-        self.assertTrue(any("predict score" in args[0] for args in logged))
+        self.assertFalse(any("predict score" in args[0] for args in logged))
         self.assertTrue(any("word perplexity" in args[0] for args in logged))
         self.assertTrue(any(
             args[0] == "[%s] word perplexity: %s"
@@ -3435,9 +3470,10 @@ class RetrainMarkerTests(unittest.TestCase):
 
 
 class _PersistedModelTrainer:
-    def __init__(self, morfessor=None, klm=None, error=None):
+    def __init__(self, morfessor=None, klm=None, sp=None, error=None):
         self.morfessor = morfessor
         self.klm = klm
+        self.sp = sp
         self.error = error
 
     def load_morfessor(self, path):
@@ -3450,12 +3486,30 @@ class _PersistedModelTrainer:
             raise self.error
         return self.klm
 
+    def load_spm(self, path):
+        if self.error:
+            raise self.error
+        return self.sp
+
 
 class PersistedModelLoadTests(unittest.TestCase):
     def _make_model_files(self, tmp):
         models_dir = os.path.join(tmp, "models")
         os.makedirs(models_dir)
         for name in ("morfessor.pickle", "klm_morph.bin"):
+            with open(os.path.join(models_dir, name), "wb") as handle:
+                handle.write(b"model")
+        with open(
+            os.path.join(models_dir, TOKENIZATION_VERSION_FILE),
+            "w", encoding="utf-8",
+        ) as handle:
+            handle.write(TOKENIZATION_VERSION + "\n")
+        return models_dir
+
+    def _make_spm_model_files(self, tmp):
+        models_dir = os.path.join(tmp, "models")
+        os.makedirs(models_dir)
+        for name in ("sp.model", "klm.bin"):
             with open(os.path.join(models_dir, name), "wb") as handle:
                 handle.write(b"model")
         with open(
@@ -3481,6 +3535,34 @@ class PersistedModelLoadTests(unittest.TestCase):
         self.assertTrue(loaded)
         self.assertEqual(details["mode"], "morfessor+kenlm")
         self.assertEqual(details["sentence_perplexity"], 10.0)
+
+    def test_loads_persisted_spm_pair_and_scores_with_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = self._make_spm_model_files(tmp)
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="spm")
+            trainer = _PersistedModelTrainer(
+                sp=_FakeSp(),
+                klm=_FakeKlm({"Approved": 10.0}),
+            )
+            ranker._trainer = trainer
+
+            loaded = ranker.load_persisted_models()
+            details = ranker.score_sentence_details("Approved.", set())
+
+        self.assertTrue(loaded)
+        self.assertEqual(details["mode"], "spm+kenlm")
+        self.assertEqual(details["sentence_perplexity"], 10.0)
+
+    def test_spm_missing_kenlm_keeps_novelty_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = self._make_spm_model_files(tmp)
+            os.remove(os.path.join(models_dir, "klm.bin"))
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="spm")
+
+            self.assertFalse(ranker.load_persisted_models())
+            details = ranker.score_sentence_details("Approved.", set())
+
+        self.assertEqual(details["mode"], "novelty_fallback")
 
     def test_rejects_persisted_pair_without_matching_tokenization_version(self):
         for marker in (None, "1"):
@@ -3772,6 +3854,7 @@ class PhaseAwareTrainingTests(unittest.TestCase):
         self.assertEqual(self.project.ranker.trained_phase, "bootstrap")
         self.assertEqual(self.project.model_phase, "bootstrap")
 
+        self.project._tokenizer_texts = ["Approved one."]
         self.project._all_import_reviewed = True
         background.train_project_models(self.project)
 
@@ -3782,25 +3865,36 @@ class PhaseAwareTrainingTests(unittest.TestCase):
         self.assertEqual(self.project.ranker.trained_phase, "approved_only")
         self.assertEqual(self.project.model_phase, "approved_only")
 
-    def test_approved_only_corrections_stay_on_approved_corpus(self):
+    def test_approved_only_uses_tokenizer_corpus_and_approved_lm(self):
         self.project.config["model_phase"] = "approved_only"
-        self.project._tokenizer_texts = ["Import must not be used."]
+        self.project._tokenizer_texts = ["Full tokenizer corpus."]
         self.project._approved_texts = ["Approved corrected."]
 
         background.train_project_models(self.project)
 
-        self.assertEqual(self.project.ranker.trained_texts, ["Approved corrected."])
+        self.assertEqual(
+            self.project.ranker.trained_texts, ["Full tokenizer corpus."],
+        )
+        self.assertEqual(
+            self.project.ranker.trained_approved, ["Approved corrected."],
+        )
         self.assertEqual(self.project.ranker.trained_phase, "approved_only")
         self.assertEqual(self.project.model_phase, "approved_only")
 
-    def test_empty_approved_keeps_last_trained_pair(self):
+    def test_empty_approved_retrains_tokenizer_without_lm(self):
         self.project.config["model_phase"] = "approved_only"
+        self.project._tokenizer_texts = ["Remaining import."]
         self.project._approved_texts = []
         self.project.ranker._has_trained_pair = True
 
         background.train_project_models(self.project)
 
-        self.assertEqual(self.project.ranker.train_count, 0)
+        self.assertEqual(self.project.ranker.train_count, 1)
+        self.assertEqual(
+            self.project.ranker.trained_texts, ["Remaining import."],
+        )
+        self.assertEqual(self.project.ranker.trained_approved, [])
+        self.assertEqual(self.project.ranker.trained_phase, "approved_only")
         self.assertEqual(self.project.model_phase, "approved_only")
 
     def test_empty_approved_without_pair_builds_import_only_morfessor(self):
@@ -3814,6 +3908,26 @@ class PhaseAwareTrainingTests(unittest.TestCase):
         self.assertEqual(self.project.ranker.trained_texts, ["Import only."])
         self.assertEqual(self.project.ranker.trained_approved, [])
         self.assertEqual(self.project.ranker.trained_phase, "bootstrap")
+
+    def test_empty_approved_and_tokenizer_clears_models(self):
+        self.project._tokenizer_texts = []
+        self.project._approved_texts = []
+
+        background.train_project_models(self.project)
+
+        self.assertEqual(self.project.ranker.train_count, 0)
+        self.assertEqual(self.project.ranker.clear_count, 1)
+
+    def test_approved_only_empty_corpora_clears_models(self):
+        self.project.config["model_phase"] = "approved_only"
+        self.project._tokenizer_texts = []
+        self.project._approved_texts = []
+
+        background.train_project_models(self.project)
+
+        self.assertEqual(self.project.ranker.train_count, 0)
+        self.assertEqual(self.project.ranker.clear_count, 1)
+        self.assertEqual(self.project.model_phase, "approved_only")
 
     def test_unmatched_approved_aborts_rebuild_before_training(self):
         state = project.ProjectState("Demo")
@@ -3843,9 +3957,9 @@ class _RecordingTrainer:
     def __init__(self):
         self.calls = []
         self.morfessor = _FakeMorfessor()
-        self.sp = types.SimpleNamespace(name="sp-model")
+        self.sp = _FakeSp()
         self.klm_morph = _FakeKlm({"Approved <w>": 10.0})
-        self.klm_sp = _FakeKlm({"Approved.": 100.0})
+        self.klm_sp = _FakeKlm({"Approved": 100.0})
 
     def train_morfessor_from_texts(self, texts):
         self.calls.append(("morfessor", list(texts)))
@@ -3886,28 +4000,108 @@ class SentenceRankerPhaseTrainingTests(unittest.TestCase):
         self.assertIs(ranker._klm_morph, trainer.klm_morph)
         self.assertTrue(ranker._use_perplexity)
 
-    def test_final_training_builds_morfessor_and_spm_but_scores_with_morfessor(self):
+    def test_final_morph_training_builds_only_morfessor_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             ranker = SentenceRanker(models_dir=tmp, tokenizer="morph")
             trainer = _RecordingTrainer()
             ranker._trainer_factory = lambda _models_dir: trainer
 
-            ranker._train_approved_only(["Approved."])
+            ranker._train_approved_only(
+                ["Import plus approved.", "Approved."], ["Approved."],
+            )
 
         self.assertEqual(
             trainer.calls,
             [
-                ("morfessor", ["Approved."]),
-                ("spm", ["Approved."]),
+                ("morfessor", ["Import plus approved.", "Approved."]),
                 ("morfessor_lm", ["Approved."]),
-                ("spm_lm", ["Approved."]),
             ],
         )
         self.assertEqual(ranker._tokenizer, "morph")
-        self.assertIs(ranker._sp, trainer.sp)
-        self.assertIs(ranker._klm, trainer.klm_sp)
+        self.assertIs(ranker._morfessor, trainer.morfessor)
+        self.assertIs(ranker._klm_morph, trainer.klm_morph)
+        self.assertIsNone(ranker._sp)
+        self.assertIsNone(ranker._klm)
         expected = (0.7 * math.log(10.0) + 0.3 * 1) / 100.0
         self.assertAlmostEqual(ranker.score_sentence("Approved.", set()), expected)
+
+    def test_bootstrap_spm_trains_only_spm_and_approved_spm_lm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=tmp, tokenizer="spm")
+            trainer = _RecordingTrainer()
+            ranker._trainer_factory = lambda _models_dir: trainer
+
+            ranker._train_bootstrap(
+                ["Import one.", "Approved one."], ["Approved."],
+            )
+
+        self.assertEqual(
+            trainer.calls,
+            [
+                ("spm", ["Import one.", "Approved one."]),
+                ("spm_lm", ["Approved."]),
+            ],
+        )
+        self.assertIs(ranker._sp, trainer.sp)
+        self.assertIs(ranker._klm, trainer.klm_sp)
+        self.assertIsNone(ranker._morfessor)
+        self.assertIsNone(ranker._klm_morph)
+        self.assertTrue(ranker._use_perplexity)
+        expected = (0.7 * math.log(100.0) + 0.3 * 1) / 100.0
+        self.assertAlmostEqual(ranker.score_sentence("Approved.", set()), expected)
+
+    def test_final_spm_training_builds_only_spm_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=tmp, tokenizer="spm")
+            trainer = _RecordingTrainer()
+            ranker._trainer_factory = lambda _models_dir: trainer
+
+            ranker._train_approved_only(
+                ["Import plus approved.", "Approved."], ["Approved."],
+            )
+
+        self.assertEqual(
+            trainer.calls,
+            [
+                ("spm", ["Import plus approved.", "Approved."]),
+                ("spm_lm", ["Approved."]),
+            ],
+        )
+        self.assertIs(ranker._sp, trainer.sp)
+        self.assertIs(ranker._klm, trainer.klm_sp)
+        self.assertIsNone(ranker._morfessor)
+        self.assertIsNone(ranker._klm_morph)
+        expected = (0.7 * math.log(100.0) + 0.3 * 1) / 100.0
+        self.assertAlmostEqual(ranker.score_sentence("Approved.", set()), expected)
+
+    def test_empty_tokenizer_clears_models_without_training(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = os.path.join(tmp, "models")
+            os.makedirs(models_dir)
+            with open(os.path.join(models_dir, "morfessor.pickle"), "w") as handle:
+                handle.write("old-tokenizer")
+            with open(os.path.join(models_dir, "klm_morph.bin"), "w") as handle:
+                handle.write("old-lm")
+
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
+            trainer = _RecordingTrainer()
+            ranker._trainer_factory = lambda _models_dir: trainer
+            ranker._morfessor = trainer.morfessor
+            ranker._klm_morph = trainer.klm_morph
+            ranker._use_perplexity = True
+
+            ranker._train_approved_only([], [])
+
+            self.assertEqual(trainer.calls, [])
+            self.assertIsNone(ranker._morfessor)
+            self.assertIsNone(ranker._klm_morph)
+            self.assertFalse(ranker._use_perplexity)
+            self.assertFalse(os.path.exists(
+                os.path.join(models_dir, "morfessor.pickle")
+            ))
+            self.assertFalse(os.path.exists(
+                os.path.join(models_dir, "klm_morph.bin")
+            ))
 
     def test_empty_approved_bootstrap_uses_novelty_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3963,6 +4157,31 @@ class ManualCorpusConfigTests(unittest.TestCase):
                 with mock.patch.dict(os.environ, {"MODE": raw}, clear=True):
                     with self.assertRaises(ValueError):
                         ranker_config._parse_bool_env("MODE", False)
+
+    def test_choice_env_parser_accepts_default_and_case_insensitive_values(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                ranker_config._parse_choice_env(
+                    "TOKENIZER", "morph", {"morph", "spm"},
+                ),
+                "morph",
+            )
+        with mock.patch.dict(os.environ, {"TOKENIZER": " SPM "}, clear=True):
+            self.assertEqual(
+                ranker_config._parse_choice_env(
+                    "TOKENIZER", "morph", {"morph", "spm"},
+                ),
+                "spm",
+            )
+
+    def test_choice_env_parser_rejects_invalid_values(self):
+        for raw in ("", "bert", "morph spm"):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"TOKENIZER": raw}, clear=True):
+                    with self.assertRaises(ValueError):
+                        ranker_config._parse_choice_env(
+                            "TOKENIZER", "morph", {"morph", "spm"},
+                        )
 
     def test_positive_int_env_parser_rejects_invalid_values(self):
         with mock.patch.dict(os.environ, {}, clear=True):

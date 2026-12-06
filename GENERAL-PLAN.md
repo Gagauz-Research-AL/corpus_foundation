@@ -7,7 +7,7 @@ without the original conversation. Read it fully before touching code.
 
 Status: core Stages 1-5 are implemented and the corpus artifacts have been
 regenerated (155 files, 44,348 exported tasks, 0 inline XML tags). The full test
-suite passes (248 tests; the strict lorem integration test is skipped in the
+suite passes (282 tests; the strict lorem integration test is skipped in the
 default environment and passes with the experiment venv). `relative_path` is a
 directory-only prefix implemented in Stages 1-2 and passed through Stage 5 into
 ranker task data. Stage 2 is byte-for-byte idempotent across
@@ -61,11 +61,16 @@ informativity tag, the first §29 + §32 iteration) is implemented and verified 
 2026-12-05; it replaces the earlier `high-perplexity` iteration. Committed in
 parent `29dff16` and text-tagger `a2f8a90`. The §42 whole-directory publication
 follow-up and §34 are implemented and verified on 2026-12-06, and the stale root
-`tests/` duplicate was removed. The parent suite now passes 271 tests (1
-skipped), the text-tagger suite passes 97 tests, and all Node logic tests pass.
-Remaining work is the downstream backlog: §42's SPM/Morfessor integration, the
-bank-distribution follow-up noted by §58, and §20 last. §29 and §32 are
-implemented by §56. §30's memory-only
+`tests/` duplicate was removed. The §42 follow-up tokenizer selector,
+`/predict` debug-log merge, and §59 RAM-only research note were implemented and
+verified on 2026-12-06: `RANKER_TOKENIZER=morph|spm` selects one tokenizer,
+defaults to `morph`, and trains/scores only that bundle. The tokenizer corpus was
+also corrected to exclude rejected/skipped identities, make `model_phase`
+lifecycle-only, and remove stale KenLM when approved text becomes empty. The
+parent suite now passes 282 tests (1 skipped), the text-tagger suite passes 97
+tests, and all Node logic tests pass. Remaining work is the downstream backlog:
+the bank-distribution
+follow-up noted by §58 and §20 last. §29 and §32 are implemented by §56. §30's memory-only
 retrain marker is accepted residual risk because small batches make restart
 retraining cheap. §57 (directory composition refactor) is committed in parent
 `0946b9f` on 2026-12-05; the docs use the split ETL/ranker layout, and
@@ -2229,11 +2234,12 @@ Problem:
 
 ### Bootstrap phase (normal)
 
-- Morfessor training corpus:
+- Tokenizer training corpus:
   - all non-empty `import.json` sentences in import order;
   - an approved corrected sentence replaces the matching import sentence by
     `(file_name, relative_path, page_nr, sentence_index)`;
-  - rejected entries do not override; the original import sentence remains;
+  - rejected/skipped identities are excluded, not retained as the original;
+  - unreviewed identities remain in the corpus;
   - tags are stripped and empty text is skipped.
 - KenLM training corpus:
   - approved corrected sentences only;
@@ -2262,14 +2268,16 @@ Problem:
 
 ### Empty approved corpus
 
-- If approved sentences become empty after a trained Morfessor+KenLM pair exists:
-  - keep the last trained pair;
-  - skip rebuilding both, so a new tokenizer is never combined with an old LM.
-- If no trained LM exists yet:
-  - Morfessor may still be built from import only;
-  - scoring remains on the novelty fallback.
+- Superseded on 2026-12-06: the latest state is authoritative; a stale LM is
+  never retained.
+- When approved text is empty:
+  - remove any existing selected KenLM artifact and disable perplexity;
+  - rebuild the selected tokenizer from remaining unreviewed imports that are
+    not rejected/skipped;
+  - if no tokenizer text remains, clear the selected model artifacts;
+  - scoring uses the novelty fallback whenever no LM exists.
 
-### Final import-complete retrain
+### Final import-complete retrain (original §41 behavior; see the superseding note below)
 
 Trigger:
 - An import sentence counts as processed when its identity has a manual-corpus
@@ -2287,16 +2295,37 @@ Final training:
 - Morfessor remains the scoring tokenizer.
 - Apply the empty-approved rule if there is no approved data.
 
+Superseding follow-up (implemented 2026-12-06):
+- `RANKER_TOKENIZER=morph|spm` selects the tokenizer process-wide; `morph` is the
+  default and the replacement for the earlier hard-coded Morfessor behavior.
+- Only the selected tokenizer and its KenLM are trained in bootstrap, final, and
+  approved-only phases. The unselected bundle is not produced. SPM therefore
+  scores when selected and is no longer a debug-only side artifact.
+- The selected tokenizer always uses `ProjectState.tokenizer_texts()`:
+  import order, approved corrections replace matching identities, and
+  rejected/skipped identities are excluded. Unreviewed imports remain.
+- KenLM always uses `ProjectState.approved_texts()`; it never sees unreviewed or
+  rejected/skipped text.
+- `model_phase` is lifecycle metadata only and no longer selects the tokenizer
+  corpus. Once every import is reviewed, `tokenizer_texts()` naturally contains
+  approved text only.
+- The “keep last trained pair” shortcut was removed. If approved becomes empty,
+  the old LM is removed and the tokenizer is rebuilt from remaining unreviewed
+  imports; if none remain, model artifacts are cleared.
+
 Persisted phase:
 - Add `model_phase` to project `config.json`:
   - `"bootstrap"` (default);
   - `"approved_only"` after a successful final retrain.
 - After final, stay in `approved_only` mode permanently.
-- Later corrections train both Morfessor and SPM on approved-only data, and both
-  LMs on approved-only data.
-- If approved data later becomes empty in this phase, keep the last trained pair.
+- Later corrections use the same tokenizer corpus rule and approved-only KenLM
+  rule; `approved_only` does not force the tokenizer onto approved text.
+- If approved data later becomes empty in this phase, remove the old LM and
+  rebuild or clear the tokenizer from the latest non-rejected/skipped corpus.
 
 ### Implementation
+
+Original §41 implementation, superseded by the 2026-12-06 tokenizer follow-up:
 
 - `ranker_server/ranker_server_files/project.py`:
   - replace `training_texts()` with `tokenizer_texts()` and `approved_texts()`;
@@ -2319,7 +2348,7 @@ Persisted phase:
   - phase-aware rebuilds;
   - bootstrap: Morfessor on import+approved, KenLM on approved;
   - final/approved-only: Morfessor+SPM and both LMs on approved;
-  - keep last pair when approved becomes empty;
+  - historical (superseded): keep last pair when approved becomes empty;
   - log Morfessor, SPM, and LM counts/timings separately.
 - `ranker_server/ranker_server_files/handlers.py`:
   - `START_TRAINING` uses the same phase-aware path;
@@ -2333,12 +2362,15 @@ Verified by 166 passing parent tests:
 - Approved text overrides matching import text.
 - Unmatched approved entries raise during upsert, load, and rebuild without
   persistence or training.
-- Existing trained pair is retained when approved becomes empty.
+- Empty approved removes the old LM and retrains the tokenizer without KenLM;
+  an empty tokenizer corpus clears the selected model artifacts.
 - Final trigger activates only when every import identity has a manual record.
-- Final training produces Morfessor+SPM and both LMs from approved-only data.
+- Final training produced Morfessor+SPM and both LMs before the selected-tokenizer
+  follow-up; current final training produces only the selected bundle.
 - `model_phase` persists as `approved_only`.
-- Later corrections in `approved_only` mode train both tokenizers approved-only.
-- SPM artifacts exist but SPM is never used for scoring.
+- Later corrections in `approved_only` mode still train the selected tokenizer on
+  the full current tokenizer corpus, with rejected/skipped identities excluded.
+- Current SPM mode scores with SPM; Morfessor mode produces no SPM artifacts.
 - Number normalization and `/predict`-does-not-train regressions remain intact.
 
 ### Diagnostics and follow-ups
@@ -2378,8 +2410,8 @@ Verified by 166 passing parent tests:
 ## 42. Ranker-server: startup model reuse and atomic retrain swap (implemented)
 
 Status: implemented and verified on 2026-11-27. The whole-directory publication
-follow-up is implemented and verified on 2026-12-06. The parent suite passes 271
-tests (1 skipped); no commit was made for either pass.
+and selected-tokenizer follow-ups are implemented and verified on 2026-12-06. The
+parent suite passes 282 tests (1 skipped); no commit was made.
 
 Problem:
 - On restart the ranker created fresh model fields and immediately started a full
@@ -2394,12 +2426,14 @@ Decisions:
   starting background retraining.
 - If either file is missing or loading fails, keep the existing fallback and
   retrain normally.
-- Keep SPM out of scope. Do not load or use SPM for scoring; the separate
-  SPM/Morfessor integration will require its own retrain later.
+- Keep the earlier pass Morfessor-only; the 2026-12-06 follow-up adds the
+  `RANKER_TOKENIZER=morph|spm` selector. Only the selected tokenizer is loaded,
+  trained, and scored; `morph` remains the default.
 - Preserve the existing 70/30 formula and approved-only KenLM lifecycle.
 
 Implementation:
-- `ranker_server/tagger_files/trainer.py`: added `load_morfessor()` and `load_klm()` helpers.
+- `ranker_server/tagger_files/trainer.py`: added `load_morfessor()`, `load_klm()`,
+  and `load_spm()` helpers.
 - `ranker_server/tagger_files/sentence_ranker.py`: added persisted-pair loading, a locked
   scoring snapshot, and atomic state swaps. Bootstrap/approved-only training
   writes to a staging directory through an injected trainer factory and publishes
@@ -2418,6 +2452,11 @@ Implementation:
   scoring-state snapshot as sentence scoring.
 - `/predict` during retraining uses the previous model bundle until the new
   bundle is complete.
+- `RANKER_TOKENIZER` follow-up: `config.py` parses the process-wide selector and
+  rejects invalid values at startup; `project.py` passes it to `SentenceRanker`.
+  Persisted loading, scoring, and bootstrap/final training branch on it. Morph
+  mode never creates SPM artifacts; SPM mode never creates Morfessor artifacts.
+  `/predict` now emits one combined debug `sentence ... score ...` line.
 
 Tests:
 - Persisted pair loads and scores with `morfessor+kenlm`.
@@ -2430,13 +2469,17 @@ Tests:
 - Interrupted directory publication is recovered on the next model load.
 - Bootstrap with no approved texts removes stale Morfessor KenLM artifacts.
 - Word-perplexity diagnostics use the scoring snapshot.
+- Selected-tokenizer bootstrap/final training uses only the selected bundle.
+- Persisted SPM pairs load and score with `spm+kenlm`; missing SPM KenLM keeps the
+  novelty fallback.
+- `RANKER_TOKENIZER` plumbing and invalid-value parsing are covered.
 
 Risks / follow-ups:
 - Directory publication uses two renames: active directory to backup, then
   staging to active. A crash between them is repaired on the next load from the
   complete staging directory or backup; tests cover both recovery paths.
-- SPM/Morfessor integration remains deferred and requires a fresh retrain when
-  implemented.
+- Switching `RANKER_TOKENIZER` requires a restart and a fresh retrain; a missing
+  selected bundle uses the novelty fallback until background training completes.
 - No text-tagger changes.
 
 ## 43. Text-tagger: approved tags relative to corrected text (implemented)
@@ -2622,7 +2665,7 @@ Tests:
 - Quotes, brackets, dots, and punctuation-only tokens are handled safely.
 - Numeric tokens such as `19-da` keep their meaningful internal punctuation.
 - Punctuation variants produce identical LM tokenization and scoring.
-- Training corpora for both tokenizers and both LMs are punctuation-free.
+- Training corpora for the selected tokenizer and its LM are punctuation-free.
 - Persisted models load only with the current marker; missing or mismatched
   markers force retraining.
 - Verification:
@@ -4122,3 +4165,33 @@ Residual follow-up:
   an ETL run. The `7762bf4` commit message flags a future dependency/bundle
   mechanism (for example `deps/` plus `.gitignore`) as unresolved. That is the
   only open §58 item.
+
+## 59. Ranker-server: RAM-only model storage (research only; not implemented)
+
+Status: research note only, last reviewed on 2026-12-06. Not scheduled and not
+part of the current implementation.
+
+Idea:
+- Keep tokenizer and KenLM artifacts in memory-backed storage instead of the
+  project's persistent `models/` directory.
+- A practical prototype would train into `tmpfs` (or a container memory volume),
+  point KenLM at `kenlm.Config(load_method=LoadMethod.READ)` so it does not
+  mmap from disk, and retrain on every process start. Persisted model reuse and
+  the `.models-staging-*` / `.models-backup-*` publication dance would be
+  unnecessary in that mode.
+
+Why it is only a research note:
+- RAM-only files still consume page cache/RAM and can be swapped unless the
+  mount is explicitly `nosuid,nodev,noexec` tmpfs with swap disabled.
+- Default Docker `/dev/shm` is commonly 64 MB, which is far below a usable model
+  directory; a larger memory mount must be provisioned deliberately.
+- KenLM training (`lmplz`, `build_binary`) has a high peak-RAM cost. A RAM-only
+  directory does not remove that cost; it can make OOM failure more likely.
+- There is no disk fallback after a restart. If training fails, `/predict`
+  stays on the novelty fallback until a later retrain succeeds.
+- Training helpers still write intermediate text files. A complete design must
+  either keep those on disk or move them to the same memory volume.
+
+Decision: do not replace persisted models with RAM-only storage in the current
+pass. Consider it only with separate approval, measured peak-RAM/latency data,
+and a documented recovery story for failed startup training.

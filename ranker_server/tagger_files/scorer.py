@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from tagger_files.utils import (
     ATOMIC_LM_TOKENS,
     MORFESSOR_NUMBER_PLACEHOLDER,
+    SPM_NUMBER_PLACEHOLDER,
     extract_words,
     is_numeric_token,
     normalize_lm_text,
@@ -53,7 +54,8 @@ class SentenceScorer:
         self.known_morphs = set()
 
     def score_sentence_details(self, text, known_words_set, use_perplexity,
-                               klm_morph, morfessor):
+                               klm_morph, morfessor, tokenizer="morph",
+                               sp=None, klm=None):
         clean = strip_tags(text)
         words = extract_words(clean)
         novelty = len(words - known_words_set)
@@ -65,7 +67,16 @@ class SentenceScorer:
             "novelty_ratio": novelty / max(1, len(words)),
             "sentence_perplexity": None,
         }
-        if use_perplexity and klm_morph:
+        if use_perplexity and tokenizer == "spm" and sp and klm:
+            normalized = normalize_lm_text(clean, SPM_NUMBER_PLACEHOLDER)
+            tokenized = tokenize(normalized, sp)
+            perp = klm.perplexity(tokenized)
+            details["mode"] = "spm+kenlm"
+            details["sentence_perplexity"] = perp
+            details["score"] = (
+                0.7 * math.log(max(perp, 1.0)) + 0.3 * novelty
+            ) / 100.0
+        elif use_perplexity and tokenizer == "morph" and klm_morph and morfessor:
             normalized = normalize_lm_text(clean, MORFESSOR_NUMBER_PLACEHOLDER)
             tokenized = tokenize_morph(normalized, morfessor)
             perp = klm_morph.perplexity(tokenized)
@@ -78,9 +89,11 @@ class SentenceScorer:
             details["score"] = novelty_fallback_score(novelty)
         return details
 
-    def score_sentence(self, text, known_words_set, use_perplexity, klm_morph, morfessor):
+    def score_sentence(self, text, known_words_set, use_perplexity, klm_morph,
+                       morfessor, tokenizer="morph", sp=None, klm=None):
         return self.score_sentence_details(
             text, known_words_set, use_perplexity, klm_morph, morfessor,
+            tokenizer=tokenizer, sp=sp, klm=klm,
         )["score"]
 
     def score_word_morph(self, word, morfessor):
