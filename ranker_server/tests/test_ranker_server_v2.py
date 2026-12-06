@@ -122,6 +122,7 @@ from ranker_server_files import (
 )
 from tagger_files.scorer import novelty_fallback_score
 from tagger_files.sentence_ranker import SentenceRanker
+from tagger_files import sentence_ranker as sentence_ranker_module
 from tagger_files.utils import TOKENIZATION_VERSION, TOKENIZATION_VERSION_FILE
 
 
@@ -3500,6 +3501,42 @@ class PersistedModelLoadTests(unittest.TestCase):
 
                     self.assertFalse(ranker.load_persisted_models())
 
+    def test_load_recovers_interrupted_directory_publish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = os.path.join(tmp, "models")
+            backup_dir = os.path.join(tmp, ".models-backup-crashed")
+            staging_dir = os.path.join(tmp, ".models-staging-crashed")
+            for directory, payload in (
+                (backup_dir, "old"),
+                (staging_dir, "new"),
+            ):
+                os.makedirs(directory)
+                for name in ("morfessor.pickle", "klm_morph.bin"):
+                    with open(os.path.join(directory, name), "w") as handle:
+                        handle.write(payload)
+                with open(
+                    os.path.join(directory, TOKENIZATION_VERSION_FILE),
+                    "w", encoding="utf-8",
+                ) as handle:
+                    handle.write(TOKENIZATION_VERSION + "\n")
+
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
+            ranker._trainer = _PersistedModelTrainer(
+                morfessor=_FakeMorfessor(),
+                klm=_FakeKlm({"Approved <w>": 10.0}),
+            )
+
+            loaded = ranker.load_persisted_models()
+            with open(os.path.join(models_dir, "morfessor.pickle")) as handle:
+                packed = handle.read()
+            leftovers = [
+                name for name in os.listdir(tmp) if name.startswith(".models-")
+            ]
+
+        self.assertTrue(loaded)
+        self.assertEqual(packed, "new")
+        self.assertEqual(leftovers, [])
+
     def test_missing_or_failed_load_keeps_fallback_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             ranker = SentenceRanker(models_dir=os.path.join(tmp, "models"))
@@ -3544,6 +3581,8 @@ class StagedTrainingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             models_dir = os.path.join(tmp, "models")
             os.makedirs(models_dir)
+            with open(os.path.join(models_dir, "old-only.txt"), "w") as handle:
+                handle.write("old")
             ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
             old_morfessor = object()
             old_klm = object()
@@ -3561,10 +3600,18 @@ class StagedTrainingTests(unittest.TestCase):
             marker_exists = os.path.exists(
                 os.path.join(models_dir, TOKENIZATION_VERSION_FILE)
             )
+            old_only_exists = os.path.exists(
+                os.path.join(models_dir, "old-only.txt")
+            )
+            leftovers = [
+                name for name in os.listdir(tmp) if name.startswith(".models-")
+            ]
 
         self.assertEqual(packed, "new-morfessor")
         self.assertEqual(lm, "new-klm")
         self.assertTrue(marker_exists)
+        self.assertFalse(old_only_exists)
+        self.assertEqual(leftovers, [])
         self.assertIsNot(state["morfessor"], old_morfessor)
         self.assertIsNot(state["klm_morph"], old_klm)
         self.assertTrue(state["use_perplexity"])
@@ -3626,6 +3673,58 @@ class StagedTrainingTests(unittest.TestCase):
         self.assertTrue(state["use_perplexity"])
         self.assertEqual(packed, "old-morfessor")
         self.assertEqual(lm, "old-klm")
+
+    def test_failed_directory_publish_restores_old_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = os.path.join(tmp, "models")
+            os.makedirs(models_dir)
+            for name, payload in (
+                ("morfessor.pickle", "old-morfessor"),
+                ("klm_morph.bin", "old-klm"),
+            ):
+                with open(os.path.join(models_dir, name), "w") as handle:
+                    handle.write(payload)
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
+            old_morfessor = object()
+            old_klm = object()
+            ranker._morfessor = old_morfessor
+            ranker._klm_morph = old_klm
+            ranker._use_perplexity = True
+            ranker._trainer_factory = lambda staging: _StagingTrainer(staging)
+
+            original_replace = os.replace
+
+            def fail_staging_replace(source, destination):
+                if (
+                    os.path.basename(source).startswith(".models-staging-")
+                    and os.path.abspath(destination) == os.path.abspath(models_dir)
+                ):
+                    raise OSError("publish failed")
+                return original_replace(source, destination)
+
+            with mock.patch.object(
+                sentence_ranker_module.os,
+                "replace",
+                side_effect=fail_staging_replace,
+            ):
+                with self.assertRaises(OSError):
+                    ranker._train_bootstrap(["Import."], ["Approved."])
+
+            state = ranker.get_scoring_state()
+            with open(os.path.join(models_dir, "morfessor.pickle")) as handle:
+                packed = handle.read()
+            with open(os.path.join(models_dir, "klm_morph.bin")) as handle:
+                lm = handle.read()
+            leftovers = [
+                name for name in os.listdir(tmp) if name.startswith(".models-")
+            ]
+
+        self.assertIs(state["morfessor"], old_morfessor)
+        self.assertIs(state["klm_morph"], old_klm)
+        self.assertTrue(state["use_perplexity"])
+        self.assertEqual(packed, "old-morfessor")
+        self.assertEqual(lm, "old-klm")
+        self.assertEqual(leftovers, [])
 
 
 class PhaseAwareTrainingTests(unittest.TestCase):

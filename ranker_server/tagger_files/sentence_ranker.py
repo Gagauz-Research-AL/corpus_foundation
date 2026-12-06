@@ -88,9 +88,10 @@ class SentenceRanker:
         os.makedirs(parent, exist_ok=True)
         return tempfile.mkdtemp(prefix=".models-staging-", dir=parent)
 
-    def _write_tokenization_marker(self):
-        os.makedirs(self._models_dir, exist_ok=True)
-        path = os.path.join(self._models_dir, TOKENIZATION_VERSION_FILE)
+    def _write_tokenization_marker(self, models_dir=None):
+        models_dir = self._models_dir if models_dir is None else models_dir
+        os.makedirs(models_dir, exist_ok=True)
+        path = os.path.join(models_dir, TOKENIZATION_VERSION_FILE)
         with open(path, "w", encoding="utf-8") as f:
             f.write(TOKENIZATION_VERSION + "\n")
 
@@ -114,18 +115,68 @@ class SentenceRanker:
         return True
 
     def _publish_staging(self, staging_dir, remove_names=()):
-        os.makedirs(self._models_dir, exist_ok=True)
-        for name in sorted(os.listdir(staging_dir)):
-            source = os.path.join(staging_dir, name)
-            if not os.path.isfile(source):
-                continue
-            os.replace(source, os.path.join(self._models_dir, name))
         for name in remove_names:
             try:
-                os.remove(os.path.join(self._models_dir, name))
+                os.remove(os.path.join(staging_dir, name))
             except FileNotFoundError:
                 pass
-        self._write_tokenization_marker()
+        self._write_tokenization_marker(staging_dir)
+        self._swap_models_dir(staging_dir)
+
+    def _swap_models_dir(self, staging_dir):
+        models_dir = os.path.abspath(self._models_dir)
+        parent = os.path.dirname(models_dir)
+        backup_dir = tempfile.mkdtemp(prefix=".models-backup-", dir=parent)
+        os.rmdir(backup_dir)
+        moved_old = False
+        try:
+            if os.path.lexists(models_dir):
+                os.replace(models_dir, backup_dir)
+                moved_old = True
+            os.replace(staging_dir, models_dir)
+        except Exception:
+            if moved_old and not os.path.lexists(models_dir):
+                os.replace(backup_dir, models_dir)
+            raise
+        finally:
+            if os.path.lexists(staging_dir):
+                shutil.rmtree(staging_dir, ignore_errors=True)
+        if os.path.lexists(backup_dir):
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+    def _recover_models_dir_publish(self):
+        models_dir = os.path.abspath(self._models_dir)
+        parent = os.path.dirname(models_dir)
+        try:
+            names = os.listdir(parent)
+        except OSError:
+            return
+
+        backups = sorted(
+            os.path.join(parent, name) for name in names
+            if name.startswith(".models-backup-")
+        )
+        stagings = sorted(
+            os.path.join(parent, name) for name in names
+            if name.startswith(".models-staging-")
+        )
+
+        if not os.path.lexists(models_dir):
+            complete_stagings = [
+                path for path in stagings
+                if os.path.exists(
+                    os.path.join(path, TOKENIZATION_VERSION_FILE)
+                )
+            ]
+            if complete_stagings:
+                os.replace(complete_stagings[-1], models_dir)
+            elif backups:
+                os.replace(backups[-1], models_dir)
+
+        leftovers = backups + stagings
+        for path in leftovers:
+            if os.path.lexists(path):
+                shutil.rmtree(path, ignore_errors=True)
 
     def get_scoring_state(self):
         with self._model_lock:
@@ -139,6 +190,7 @@ class SentenceRanker:
             }
 
     def load_persisted_models(self):
+        self._recover_models_dir_publish()
         morfessor_path = os.path.join(self._models_dir, "morfessor.pickle")
         klm_path = os.path.join(self._models_dir, "klm_morph.bin")
         if not self._has_current_tokenization_marker():

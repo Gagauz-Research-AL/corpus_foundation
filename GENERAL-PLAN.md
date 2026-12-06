@@ -59,17 +59,24 @@ fix) is implemented and verified on 2026-12-02. §49 (text-tagger SQLite backlog
 is implemented and verified on 2026-12-02. §56 (dictionary-based `new-word`
 informativity tag, the first §29 + §32 iteration) is implemented and verified on
 2026-12-05; it replaces the earlier `high-perplexity` iteration. Committed in
-parent `29dff16` and text-tagger `a2f8a90`. The parent suite now passes 269 tests
-(1 skipped), the text-tagger suite passes 97 tests, and all Node logic tests
-pass. Remaining work is the downstream backlog: §34, §42 follow-ups, and
-§20 last. §29 and §32 are implemented by §56. §30's memory-only
+parent `29dff16` and text-tagger `a2f8a90`. The §42 whole-directory publication
+follow-up and §34 are implemented and verified on 2026-12-06, and the stale root
+`tests/` duplicate was removed. The parent suite now passes 271 tests (1
+skipped), the text-tagger suite passes 97 tests, and all Node logic tests pass.
+Remaining work is the downstream backlog: §42's SPM/Morfessor integration, the
+bank-distribution follow-up noted by §58, and §20 last. §29 and §32 are
+implemented by §56. §30's memory-only
 retrain marker is accepted residual risk because small batches make restart
 retraining cheap. §57 (directory composition refactor) is committed in parent
-`7af7502` on 2026-12-05; the docs use the split ETL/ranker layout, and
+`0946b9f` on 2026-12-05; the docs use the split ETL/ranker layout, and
 `ranker_server/tests/` is tracked as the canonical suite. §58 (approved
-word-bank export and ETL false-romanism auto-resolution) is implemented and
-verified on 2026-12-05; it replaces the rough §24 idea. §20 remains deliberately
-last. Section 15 records the resolved OPEN decisions.
+word-bank export and ETL false-romanism auto-resolution) is implemented,
+verified, and committed: parent `599b228` (ZIP export + approved banks) and
+`7762bf4` (ETL bank ingestion), text-tagger `625d6a7` (informational
+`deromanised-auto`). Operators must currently place the exported bank files
+into the ETL directories manually; replacing that manual step is the remaining
+§58 follow-up. §20 remains deliberately last. Section 15 records the resolved
+OPEN decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
 This file is the permanent progress ledger.
@@ -101,7 +108,7 @@ Repository paths:
 - Config: `initial_etl_raw_corpus/extract_text_files/`, `initial_etl_raw_corpus/dehyphenise_files/`.
 - Artifacts are regenerated from the source PDFs; use the commands in Section 13.
 
-Repository layout after `7af7502`:
+Repository layout after `0946b9f`:
 - `raw_pdfs/` — source PDFs.
 - `initial_etl_raw_corpus/` — all ETL scripts, config, generated artifacts, and
   ingestion build files under `initial_etl_raw_corpus/build_utils/`.
@@ -1248,8 +1255,8 @@ After each stage, report:
   selection clears it. No ranker or persistence changes. Committed in
   text-tagger `10f0c89` and confirmed by the user on 2026-11-26.
 - §32-§36 were recorded as backlog on 2026-11-26. §32 is now implemented in the
-  §56 `new-word` iteration; §33 is implemented, §34 remains proposed
-  (floating first candidate), and §35 is implemented and verified.
+  §56 `new-word` iteration; §33 and §34 are implemented, and §35 is implemented
+  and verified.
 - §36/§38 parent implementation is committed in `c3932ec`; §37/§38 text-tagger
   implementation is committed in `ffebaa1`; user confirmed the behavior on
   2026-11-27.
@@ -1446,16 +1453,21 @@ After each stage, report:
   either `action_required` or `drop_on_send`. Parent suite: 258 tests OK
   (1 skipped); text-tagger: 97 tests OK; Node logic tests pass. No Docker run.
   Committed in parent `29dff16` and text-tagger `a2f8a90`.
-- §57 directory composition refactor is committed in parent `7af7502` on
+- §57 directory composition refactor is committed in parent `0946b9f` on
   2026-12-05. `ranker_server/tests/` is the canonical tracked suite; root
   `tests/` remains an identical tracked duplicate and should not be maintained.
-- §58 implemented and verified on 2026-12-05. The export becomes one ZIP with
+- §58 implemented, verified, and committed. The export becomes one ZIP with
   the JSONL corpus plus approved hyphenated and false-romanism banks. The
   false-romanism bank stores corrected Gagauz target forms; Stage 4 normalizes
   both bank entries and candidates with `map_romanisms()`, matches
   case-insensitively, auto-replaces bank hits, and adds `deromanised-auto` as an
-  informational tag. It supersedes §24's rough design. Parent suite: 269 tests
-  OK (1 skipped); text-tagger: 97 tests OK; Node logic tests pass.
+  informational tag. It supersedes §24's rough design. Parent commits:
+  `599b228` (ZIP export + approved banks) and `7762bf4` (ETL bank ingestion);
+  text-tagger commit: `625d6a7` (informational `deromanised-auto`). Parent
+  suite: 269 tests OK (1 skipped); text-tagger: 97 tests OK; Node logic tests
+  pass. Residual follow-up: exported banks still require manual placement in
+  `initial_etl_raw_corpus/dehyphenise_files/` and
+  `initial_etl_raw_corpus/deromanise_files/`.
 - §20 optional Basic authentication is deliberately deferred to the end.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
@@ -1888,25 +1900,32 @@ Verification:
 
 ## 34. Text-tagger: floating first replacement candidate near the word
 
-Status: proposed; needs UX/positioning design.
+Status: implemented and verified on 2026-12-06; no commit was made. The user
+approved this one-off text-tagger modification.
 
 Requested wording (verbatim):
 
 > feature: make the first candiate for replacement a flaoting window near the word, when it is clicked
 
-Scope to define:
-- On click, show the first candidate (`candidates[0]`) in a floating window
-  anchored near the clicked word, in addition to the existing side panel.
-- Confirm whether “when it is clicked” means the tagged word or the candidate;
-  the wording suggests the window appears when the word/tag is clicked.
-- Decide whether the popover shows only the first candidate or all candidates
-  with the first highlighted. The request specifies the first candidate.
-- Clicking the floating candidate should reuse `applySpecificCandidate(0)` /
-  `replaceSegment` semantics so existing tag-offset rules still apply.
-- Handle viewport edges, scrolling, zoom, mobile widths, cleared selections, and
-  words with no candidates.
-- Add logic/UI tests for anchor placement inputs, first-candidate content, apply
-  behavior, and the no-candidate case.
+Implementation:
+- `static/logic.js`: added and exported `floatingCandidatePosition(anchorRect,
+  candidateSize, viewportSize, options)`. It centers the popover under the
+  clicked word, clamps horizontally to viewport margins, flips above when needed,
+  and falls back to a clamped position when neither side fits.
+- `static/index.html`: tag clicks open a fixed floating popover showing
+  `candidates[0]` and its index/count while preserving the existing side panel.
+  Clicking the value applies `applySpecificCandidate(0)`; the close button,
+  select/apply/retype/drop/clear/load actions, and off-tag clicks close it.
+- Repositioning listens to window scroll (capture) and resize; off-screen anchors
+  and tags without candidates close the popover. CSS supports the below/above
+  arrow placement and a mobile-safe width.
+
+Tests:
+- Node logic tests cover centered placement, right-edge clamping, above-flip,
+  neither-side-fit clamping, and custom gap/margin values.
+- Text-tagger suite: 97 tests OK. Node logic tests pass; inline-script
+  `node --check` passes.
+- No live browser run was performed.
 
 ## 35. Ranker-server: normalize numbers for perplexity (implemented)
 
@@ -2358,8 +2377,9 @@ Verified by 166 passing parent tests:
 
 ## 42. Ranker-server: startup model reuse and atomic retrain swap (implemented)
 
-Status: implemented and verified on 2026-11-27. The parent suite passes 172
-tests; no commit was made.
+Status: implemented and verified on 2026-11-27. The whole-directory publication
+follow-up is implemented and verified on 2026-12-06. The parent suite passes 271
+tests (1 skipped); no commit was made for either pass.
 
 Problem:
 - On restart the ranker created fresh model fields and immediately started a full
@@ -2386,6 +2406,12 @@ Implementation:
   staged files only after successful training. Failed training leaves the old
   in-memory state and active files unchanged. Bootstrap without approved text
   removes stale Morfessor KenLM artifacts.
+- `ranker_server/tagger_files/sentence_ranker.py`: `_publish_staging()` writes
+  the tokenization marker into staging, removes stale names there, then swaps
+  the whole staging directory into place through a `.models-backup-*` directory.
+  A failed swap restores the backup. `load_persisted_models()` calls
+  `_recover_models_dir_publish()` to promote a complete interrupted staging
+  directory or restore a backup, then removes leftover `.models-*` paths.
 - `ranker_server/ranker_server_files/project.py`: loads persisted models before the initial
   background training request.
 - `ranker_server/ranker_server_files/handlers.py`: word-perplexity diagnostics use the same
@@ -2398,14 +2424,17 @@ Tests:
 - Missing or corrupt persisted models keep fallback/old state.
 - Project load requests persisted-model loading before initial training.
 - Successful staged training publishes artifacts and swaps state.
+- Successful publication removes old-only model files and `.models-*` leftovers.
 - Failed staged training keeps old state and active artifacts.
+- A failed directory swap restores the old files and state.
+- Interrupted directory publication is recovered on the next model load.
 - Bootstrap with no approved texts removes stale Morfessor KenLM artifacts.
 - Word-perplexity diagnostics use the scoring snapshot.
 
 Risks / follow-ups:
-- Artifact publication is per-file `os.replace`, not a whole-directory atomic
-  swap. In-memory state swaps atomically; a crash during publication can leave a
-  mixed on-disk artifact set.
+- Directory publication uses two renames: active directory to backup, then
+  staging to active. A crash between them is repaired on the next load from the
+  complete staging directory or backup; tests cover both recovery paths.
 - SPM/Morfessor integration remains deferred and requires a fresh retrain when
   implemented.
 - No text-tagger changes.
@@ -3849,7 +3878,7 @@ Known assumptions:
 
 ## 57. Directory composition refactor (committed; docs updated)
 
-Status: committed in parent `7af7502` on 2026-12-05. This section records the new
+Status: committed in parent `0946b9f` on 2026-12-05. This section records the new
 layout and the documentation path update. The same commit moved the canonical
 test suite to `ranker_server/tests/` and updated runtime path assumptions.
 
@@ -3880,17 +3909,19 @@ Documented path mapping:
 
 Residual repository state:
 - `ranker_server/tests/` is the canonical tracked test suite.
-- Root `tests/` also remains tracked as an identical duplicate at this point.
-  Do not maintain both; run the canonical nested suite.
-- Runtime path/import assumptions were updated in `7af7502`; no additional §57
+- The stale root `tests/` duplicate was removed on 2026-12-06; the deletion is
+  uncommitted. Run the canonical nested suite.
+- Runtime path/import assumptions were updated in `0946b9f`; no additional §57
   move is pending for §58.
 
-## 58. Approved word-bank export + ETL false-romanism auto-resolution (implemented; verified)
+## 58. Approved word-bank export + ETL false-romanism auto-resolution (implemented; verified; committed)
 
 Status: selected and designed on 2026-12-05 after the §57 documentation pass,
-then implemented and verified on 2026-12-05. This section replaces the rough §24
-idea. Parent suite: 269 tests OK (1 skipped); text-tagger: 97 tests OK; Node
-logic tests pass. No Docker run.
+then implemented, verified, and committed. This section replaces the rough §24
+idea. Parent commits: `599b228` (ZIP export + approved banks) and `7762bf4`
+(ETL bank ingestion); text-tagger commit: `625d6a7` (informational
+`deromanised-auto`). Parent suite: 269 tests OK (1 skipped); text-tagger: 97
+tests OK; Node logic tests pass. No Docker run.
 
 Goal:
 - Export the approved manual corpus together with the two banks that let the ETL
@@ -4072,3 +4103,22 @@ verification.
 - The bank file is the Gagauz target-form bank; it is not a source-to-target pair
   file. Arbitrary corrections not reachable through `map_romanisms()` are
   exported as confirmed Gagauz forms but may not match future candidates.
+
+### 58.10 Committed behavior and residual follow-up
+
+Committed parent behavior:
+- `599b228` builds one ZIP export containing the JSONL corpus and both approved
+  banks.
+- `7762bf4` consumes `known_false_romanianisms.txt` in Stage 4, recognizes
+  `deromanised-auto` in Stage 5, and updates the ETL build helpers.
+- Text-tagger `625d6a7` adds the informational color/config for
+  `deromanised-auto` without adding it to action-required, drop-on-send, or
+  auto-ranker sets.
+
+Residual follow-up:
+- The exported bank files still have to be copied manually into
+  `initial_etl_raw_corpus/dehyphenise_files/known_hyphenated_words.txt` and
+  `initial_etl_raw_corpus/deromanise_files/known_false_romanianisms.txt` before
+  an ETL run. The `7762bf4` commit message flags a future dependency/bundle
+  mechanism (for example `deps/` plus `.gitignore`) as unresolved. That is the
+  only open §58 item.
