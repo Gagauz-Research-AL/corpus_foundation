@@ -1875,6 +1875,32 @@ class WebhookTagTests(unittest.TestCase):
             "source_word": name,
         }
 
+    def _turkism_payload(self, raw_text="Türkçe cümle.",
+                         data_tags=None, annotation_tags=None):
+        task_data = {
+            "raw_text": raw_text,
+            "file_name": "book.pdf",
+            "relative_path": "nested/book.pdf",
+            "page_nr": 2,
+            "sentence_index": 2,
+            "total_sentences": 4,
+        }
+        if data_tags is not None:
+            task_data["tags"] = data_tags
+        annotation = {
+            "result": [{
+                "from_name": "status",
+                "value": {"choices": ["Turkism"]},
+            }],
+        }
+        if annotation_tags is not None:
+            annotation["tags"] = annotation_tags
+        return {
+            "action": "ANNOTATION_CREATED",
+            "annotation": annotation,
+            "task": {"id": 8, "data": task_data},
+        }
+
     def test_approval_converts_edited_auto_tag_before_storage(self):
         corrected = "premyer-ministr"
         tags = [{
@@ -2223,6 +2249,127 @@ class WebhookTagTests(unittest.TestCase):
         self.assertNotIn("tags", entry)
         self.assertEqual(self.project.ranker._tagged_texts, [])
         self.assertEqual(self.project.known_words, set())
+
+    def test_turkism_webhook_adds_full_span_tag_when_payload_lacks_one(self):
+        raw_text = "Türkçe cümle."
+
+        self._post(self._turkism_payload(raw_text=raw_text))
+
+        self.assertEqual(len(self.project.tagged_data), 1)
+        entry = self.project.tagged_data[0]
+        self.assertEqual(entry["original"], raw_text)
+        self.assertIsNone(entry["corrected"])
+        self.assertTrue(entry["rejected"])
+        self.assertEqual(entry["tags"], [{
+            "left_pos": 0,
+            "right_pos": len(raw_text),
+            "type": "turkism",
+            "source_word": raw_text,
+        }])
+        self.assertEqual(self._stored_entries()[-1]["tags"], entry["tags"])
+        self.assertEqual(self.project.ranker._tagged_texts, [])
+        self.assertEqual(self.project.known_words, set())
+
+    def test_turkism_webhook_prefers_payload_tags(self):
+        raw_text = "Türkçe cümle."
+        annotation_tag = {
+            "left_pos": 0,
+            "right_pos": len(raw_text),
+            "type": "turkism",
+            "source_word": raw_text,
+        }
+
+        self._post(self._turkism_payload(
+            raw_text=raw_text,
+            data_tags=[],
+            annotation_tags=[annotation_tag],
+        ))
+
+        self.assertEqual(self.project.tagged_data[0]["tags"], [annotation_tag])
+
+    def test_turkism_texts_are_deduplicated(self):
+        state = project.ProjectState("Demo")
+        state._sentences = [
+            {
+                "text": "Gagauz sentence.",
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 2,
+                "sentence_index": 1,
+            },
+            {
+                "text": "Türkçe cümle.",
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 2,
+                "sentence_index": 2,
+            },
+            {
+                "text": "Another import.",
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 2,
+                "sentence_index": 3,
+            },
+        ]
+        turkism_tag = {
+            "left_pos": 0,
+            "right_pos": 12,
+            "type": "turkism",
+            "source_word": "Türkçe cümle.",
+        }
+        state.tagged_data = [
+            {
+                "original": "Gagauz sentence.",
+                "corrected": "Gagauz sentence.",
+                "rejected": False,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 1,
+                },
+            },
+            {
+                "original": "Türkçe cümle.",
+                "corrected": None,
+                "rejected": True,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 2,
+                },
+                "tags": [turkism_tag],
+            },
+            {
+                "original": "Türkçe cümle.",
+                "corrected": None,
+                "rejected": True,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 2,
+                },
+                "tags": [turkism_tag],
+            },
+            {
+                "original": "Ordinary reject.",
+                "corrected": None,
+                "rejected": True,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 3,
+                },
+            },
+        ]
+
+        self.assertEqual(state.turkism_texts(), ["Türkçe cümle."])
+        self.assertEqual(state.approved_texts(), ["Gagauz sentence."])
+        self.assertEqual(state.tokenizer_texts(), ["Gagauz sentence."])
 
     def test_start_training_uses_phase_corpora_and_marks_dataset_trained(self):
         self.project._tokenizer_texts = ["Import one."]
@@ -2737,6 +2884,41 @@ class ManualCorpusStoreTests(unittest.TestCase):
 
         store.upsert(_manual_entry(corrected=None, rejected=True))
         self.assertEqual(self.project.approved_forms, {})
+
+    def test_turkism_one_identity_keeps_other_approved_words_and_forms(self):
+        store = self._store()
+        first = _tagged_entry(
+            "Gagauz-Eli",
+            [_span_tag("Gagauz-Eli", "proper-term-validated", "Gagauz-Eli")],
+            sentence_index=1,
+        )
+        second = _tagged_entry(
+            "Ana-Sözü",
+            [_span_tag("Ana-Sözü", "proper-term-validated", "Ana-Sözü")],
+            sentence_index=2,
+        )
+        turkism = _manual_entry(
+            corrected=None, rejected=True, sentence_index=2,
+        )
+        turkism["original"] = "Ana-Sözü"
+        turkism["tags"] = [{
+            "left_pos": 0,
+            "right_pos": len("Ana-Sözü"),
+            "type": "turkism",
+            "source_word": "Ana-Sözü",
+        }]
+
+        store.upsert(first)
+        store.upsert(second)
+        store.upsert(turkism)
+
+        self.assertIn("gagauz-eli", self.project.known_words)
+        self.assertNotIn("ana-sözü", self.project.known_words)
+        self.assertEqual(
+            self.project.approved_forms,
+            {"gagauz-eli": {"Gagauz-Eli"}},
+        )
+        self.assertEqual(self.project.ranker._tagged_texts, ["Gagauz-Eli"])
 
     def test_rebuild_approved_forms_uses_span_when_source_word_missing(self):
         store = self._store()

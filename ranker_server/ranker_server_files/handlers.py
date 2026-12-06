@@ -44,6 +44,33 @@ def build_source(task_data):
     }
 
 
+def _full_span_turkism_tag(text):
+    return {
+        "left_pos": 0,
+        "right_pos": len(text),
+        "type": "turkism",
+        "source_word": text,
+    }
+
+
+def _turkism_tags(task, annotation, raw_text):
+    data = task.get("data") or {}
+    tags = data.get("tags")
+    if not isinstance(tags, list) or not tags:
+        annotation_tags = annotation.get("tags")
+        if isinstance(annotation_tags, list) and annotation_tags:
+            tags = annotation_tags
+    tags = list(tags) if isinstance(tags, list) else []
+    has_turkism = any(
+        isinstance(tag, dict)
+        and str(tag.get("type", "")).strip().lower() == "turkism"
+        for tag in tags
+    )
+    if not has_turkism:
+        tags.append(_full_span_turkism_tag(raw_text))
+    return tags
+
+
 def _persist_manual_entry(project, entry):
     """Upsert one reviewed record or return an HTTP error response."""
     try:
@@ -242,8 +269,12 @@ def handle_webhook(project_name):
 
         raw_text = task.get("data", {}).get("raw_text", "")
         source = build_source(task.get("data", {}))
+        status_kind = (
+            status_choice.strip().lower()
+            if isinstance(status_choice, str) else ""
+        )
 
-        if status_choice == "Rejected":
+        if status_kind in ("rejected", "turkism"):
             entry = {
                 "original": raw_text,
                 "corrected": None,
@@ -251,6 +282,8 @@ def handle_webhook(project_name):
                 "author": author,
                 "source": source,
             }
+            if status_kind == "turkism":
+                entry["tags"] = _turkism_tags(task, annotation, raw_text)
             error = _persist_manual_entry(project, entry)
             if error is not None:
                 return error

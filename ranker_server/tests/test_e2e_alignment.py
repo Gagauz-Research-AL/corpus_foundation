@@ -388,6 +388,36 @@ class EndToEndAlignmentTests(unittest.TestCase):
             })
             self.assertNotIn("tags", rejected_entry)
 
+            # 4c. Turkism case carries a full-span tag to the ranker.
+            turkism_payload = text_tagger_server.build_turkism_payload(job)
+            expected_turkism_tag = {
+                "left_pos": 0,
+                "right_pos": len(RAW_TEXT),
+                "type": "turkism",
+                "source_word": RAW_TEXT,
+            }
+            self.assertEqual(
+                turkism_payload["annotation"]["result"][0]["value"]["choices"],
+                ["Turkism"],
+            )
+            self.assertEqual(
+                turkism_payload["task"]["data"]["tags"],
+                [expected_turkism_tag],
+            )
+            self.assertEqual(
+                turkism_payload["annotation"]["tags"],
+                [expected_turkism_tag],
+            )
+            turkism_path = Path(tmp) / "manual_turkism.jsonl"
+            turkism_project, _ = self._handle_webhook(
+                turkism_payload, turkism_path,
+            )
+            turkism_entry = turkism_project.tagged_data[-1]
+            self.assertEqual(turkism_entry["original"], RAW_TEXT)
+            self.assertIsNone(turkism_entry["corrected"])
+            self.assertTrue(turkism_entry["rejected"])
+            self.assertEqual(turkism_entry["tags"], [expected_turkism_tag])
+
             # 5. Dispatch the same imported task back out; tags and coordinates survive.
             dispatch_project = fake_project_from_job(job)
             ls_tasks = dispatch.build_ls_tasks(

@@ -214,6 +214,30 @@ class ProjectState:
                 texts.append(clean)
         return texts
 
+    def turkism_texts(self):
+        texts = []
+        seen = set()
+        for entry in self.tagged_data:
+            if not entry.get("rejected"):
+                continue
+            tags = entry.get("tags")
+            if not isinstance(tags, list):
+                continue
+            if not any(
+                isinstance(tag, dict)
+                and str(tag.get("type", "")).strip().lower() == "turkism"
+                for tag in tags
+            ):
+                continue
+            original = entry.get("original")
+            if not isinstance(original, str) or not original.strip():
+                continue
+            if original in seen:
+                continue
+            seen.add(original)
+            texts.append(original)
+        return texts
+
     def tokenizer_texts(self):
         approved_by_key = {}
         reviewed_keys = set()
