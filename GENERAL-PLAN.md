@@ -70,7 +70,9 @@ lifecycle-only, and remove stale KenLM when approved text becomes empty. The
 parent suite now passes 282 tests (1 skipped), the text-tagger suite passes 97
 tests, and all Node logic tests pass. Remaining work is the downstream backlog:
 the bank-distribution follow-up noted by §58 and the local text-tagger
-authentication in §20. §29 and §32 are implemented by §56. §30's memory-only
+authentication in §20. §61 (planned on 2026-12-11) removes the manual-corpus
+buffered mode and its unused environment variables; it does not change
+`new-word`. §29 and §32 are implemented by §56. §30's memory-only
 retrain marker is accepted residual risk because small batches make restart
 retraining cheap. §57 (directory composition refactor) is committed in parent
 `0946b9f` on 2026-12-05; the docs use the split ETL/ranker layout, and
@@ -1273,7 +1275,9 @@ After each stage, report:
   startup.
 - §36 writes are atomic and durable by default; `RANKER_MANUAL_CORPUS_BUFFERED_MODE`
   and `RANKER_MANUAL_CORPUS_FLUSH_SECONDS` provide opt-in buffered development
-  mode. Caches are rebuilt after each accepted upsert.
+  mode. Caches are rebuilt after each accepted upsert. §61 (planned 2026-12-11)
+  will remove that buffered mode and both environment variables; immediate
+  SQLite writes will become the only mode.
 - §37 allows rejecting approved text-tagger items. Approve/Reject/Skip set a
   transient `item.submitting`, disable actions, and update local status only after
   the ranker webhook returns 2xx; a NACK keeps the old status and reports the
@@ -2329,6 +2333,8 @@ Decisions:
   `RANKER_MANUAL_CORPUS_FLUSH_SECONDS` (default 60, positive integer). Invalid
   values fail startup loudly. The flusher writes only when
   `hasPendingChanges`; close/atexit flushes pending changes.
+  Update (planned, §61): remove this buffered mode and both environment
+  variables; ACK/NACK will always reflect the immediate SQLite write.
 - After each upsert, `known_words` and `ranker._tagged_texts` are rebuilt from the
   resulting record list, keeping approve/reject transitions and duplicates
   consistent with training state.
@@ -3053,6 +3059,8 @@ Decisions:
   `wal_autocheckpoint=1000`.
 - Keep `RANKER_MANUAL_CORPUS_BUFFERED_MODE` and
   `RANKER_MANUAL_CORPUS_FLUSH_SECONDS`; Docker remains buffered at 15 seconds.
+  Update (planned, §61): remove both variables and the Docker flush setting;
+  immediate SQLite writes become the only mode.
 - No plain `/export`; export is project-scoped.
 - Text-tagger hardcodes its project ID to `1` for export.
 - Legacy `tagger.py` remains a later follow-up.
@@ -4486,3 +4494,89 @@ and a documented recovery story for failed startup training.
 
 ### 60 Vulnerabilities
 - Need to check for common vulnerabilities like SQL injection vulnerability (solution: all SQL queries must use parametrised queries)
+
+
+## 61. Ranker-server: remove manual-corpus buffered mode (planned)
+
+Status: planned on 2026-12-11; not implemented.
+
+Requested wording (verbatim):
+
+> remove buffered mode for writing the approved corpus, right now it's useless,
+> and with db introduction, it doesn't really help much
+
+Goal:
+- Remove the opt-in in-memory buffered writer for approved manual-corpus writes.
+- Every accepted webhook upsert commits to SQLite before the 2xx ACK.
+- Return a NACK when persistence fails: HTTP 400 for invalid records, HTTP 500
+  for storage/write failures.
+- Delete the periodic flusher, dirty-identity set, flush-on-close/export path,
+  and both `RANKER_MANUAL_CORPUS_*` environment variables.
+- Preserve the SQLite schema, identity rules, API shape, export format, and
+  text-tagger behavior.
+
+Rationale:
+- §47 replaced full-file JSON rewrites with per-project SQLite; WAL plus
+  `synchronous=NORMAL` makes a single-row upsert cheap.
+- Buffered mode adds timer lifecycle, dirty-state retry, shutdown flushing, and
+  extra tests without a useful latency benefit.
+- This supersedes the buffered-mode decisions in §36 and §47.
+
+Decisions:
+- Remove `RANKER_MANUAL_CORPUS_BUFFERED_MODE` and
+  `RANKER_MANUAL_CORPUS_FLUSH_SECONDS` from `config.py` and the Dockerfile.
+  Existing deployments that still set them are inert; there is no deprecation
+  warning or startup failure path.
+- Keep write-before-memory ordering: `ManualCorpusStore.upsert()` calls
+  `self._repository.upsert(entry)` before mutating `tagged_data`, caches, or
+  dataset revision. A failed write leaves memory and HTTP state unchanged.
+- ACK contract: `handlers.handle_webhook()` returns 201 only after the SQLite
+  upsert succeeds; `_persist_manual_entry()` returns 400 for invalid records and
+  500 for write failures. Async dispatch/training runs after the 201 and does not
+  change the persistence ACK/NACK.
+- Remove `ManualCorpusPeriodicFlusher`, `_dirty`, `_flusher`,
+  `_pending_entries()`, `_flush_pending()`, and `ManualCorpusStore.flush()`.
+- Remove `buffered_mode`, `flush_seconds`, and `timer_factory` from
+  `ManualCorpusStore.__init__`.
+- `export_with_entries()` reads SQLite directly; export no longer flushes pending
+  writes.
+- Rename `register_atexit_flush` to `register_atexit_close` because it only closes
+  the repository now.
+- Remove the now-unused `_parse_bool_env` and `_parse_positive_int_env` helpers
+  and their tests; keep `_parse_choice_env` for `RANKER_TOKENIZER`.
+- No `new-word` work is included; it is confirmed working and is out of scope.
+- No text-tagger changes and no database migration.
+
+Files likely affected:
+- `ranker_server/ranker_server_files/config.py` — remove both env constants and
+  unused parsers.
+- `ranker_server/ranker_server_files/manual_corpus.py` — remove flusher and
+  buffered branches; keep immediate SQLite writes.
+- `ranker_server/ranker_server_files/project.py` — remove buffered arguments and
+  update the atexit import/call.
+- `ranker_server/ranker_server_files/Dockerfile.ranker` — remove the commented
+  buffered-mode line and `ENV RANKER_MANUAL_CORPUS_FLUSH_SECONDS=15`.
+- `ranker_server/tests/test_ranker_server_v2.py` — remove `_FakeTimer`,
+  `_FakeTimerFactory`, buffered tests, and bool/positive-int parser tests; add a
+  webhook NACK test for a failed repository write.
+- `README.md` — remove both env-var table rows and rewrite the immediate/buffered
+  paragraph as immediate-only.
+- `GENERAL-PLAN.md` — this section plus cross-reference notes in §36 and §47.
+
+Tests:
+- Existing immediate-write, failure, identity, cache, export, and restart tests
+  remain green.
+- Remove buffered tick, close-flush, retry, and timer-factory tests.
+- Remove `ManualCorpusConfigTests` bool/positive-int parser tests; keep the
+  `_parse_choice_env` tests.
+- Add/confirm a webhook test: repository write failure returns 500, leaves
+  `tagged_data`, caches, revision, and stored rows unchanged.
+- Run:
+  `cd ranker_server && python3 -B -m unittest tests.test_ranker_server_v2 tests.test_e2e_alignment`
+
+Acceptance:
+- No references remain to buffered mode, flush seconds, or the periodic flusher.
+- No code path ACKs before the SQLite commit.
+- Failed persistence returns 400/500 NACK and leaves memory/caches untouched.
+- Restart loads approved entries from SQLite; export output is unchanged.
+- Dockerfile no longer sets the dead flush interval.
