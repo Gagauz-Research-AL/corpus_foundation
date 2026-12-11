@@ -1,3 +1,4 @@
+import copy
 import io
 import json
 import math
@@ -16,6 +17,11 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+_AUTHOR = {
+    "author_id": "user-annotator",
+    "author_username": "annotator",
+}
 
 
 # The ranker tests must stay fast and isolated. The server modules import the
@@ -391,7 +397,7 @@ class LoadOrCreateTests(unittest.TestCase):
             "original": "Other.",
             "corrected": "Other.",
             "rejected": False,
-            "author": "annotator",
+            "author": _AUTHOR,
             "source": _sentence("book.pdf", "nested/book.pdf", 2, 99),
         }]
 
@@ -418,7 +424,7 @@ class LoadOrCreateTests(unittest.TestCase):
                 "original": "Ana Sözü bir.",
                 "corrected": "Ana Sözü bir.",
                 "rejected": False,
-                "author": "annotator",
+                "author": _AUTHOR,
                 "source": {
                     **_sentence("book.pdf", "book.pdf", 2, 1),
                     "total_sentences": 4,
@@ -429,7 +435,7 @@ class LoadOrCreateTests(unittest.TestCase):
                 "original": "Reddet.",
                 "corrected": None,
                 "rejected": True,
-                "author": "annotator",
+                "author": _AUTHOR,
                 "source": {
                     **_sentence("book.pdf", "book.pdf", 2, 2),
                     "total_sentences": 4,
@@ -440,7 +446,7 @@ class LoadOrCreateTests(unittest.TestCase):
             "original": "Legacy.",
             "corrected": "Legacy words here.",
             "rejected": False,
-            "author": "annotator",
+            "author": _AUTHOR,
             "source": {
                 **_sentence("legacy.pdf", "legacy.pdf", 1, 1),
                 "total_sentences": 1,
@@ -487,7 +493,7 @@ class LoadOrCreateTests(unittest.TestCase):
             bank.replace_for_identity(
                 _sentence("book.pdf", "nested/book.pdf", 2, 1),
                 {"Gagauz-Eli"},
-                "annotator",
+                _AUTHOR,
             )
 
             with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp):
@@ -963,7 +969,7 @@ class ValidatedProperNameBankTests(unittest.TestCase):
     def test_replace_loads_exact_case_names_and_delete_removes_identity(self):
         identity = self._identity(1)
         self.bank.replace_for_identity(
-            identity, {"Gagauz-Eli", "Gagauz-Eli", "Ştefan"}, "a",
+            identity, {"Gagauz-Eli", "Gagauz-Eli", "Ştefan"}, _AUTHOR,
         )
 
         self.assertEqual(
@@ -983,10 +989,10 @@ class ValidatedProperNameBankTests(unittest.TestCase):
     def test_reapproval_replaces_only_that_identity(self):
         first = self._identity(1)
         second = self._identity(2)
-        self.bank.replace_for_identity(first, {"Old-Name"}, "a")
-        self.bank.replace_for_identity(second, {"Other-Name"}, "a")
+        self.bank.replace_for_identity(first, {"Old-Name"}, _AUTHOR)
+        self.bank.replace_for_identity(second, {"Other-Name"}, _AUTHOR)
 
-        self.bank.replace_for_identity(first, {"New-Name"}, "b")
+        self.bank.replace_for_identity(first, {"New-Name"}, _AUTHOR)
 
         self.assertEqual(self.bank.names_for_identity(first), ["New-Name"])
         self.assertEqual(self.bank.names_for_identity(second), ["Other-Name"])
@@ -996,7 +1002,7 @@ class ValidatedProperNameBankTests(unittest.TestCase):
 
     def test_restart_reloads_names_from_sqlite(self):
         self.bank.replace_for_identity(
-            self._identity(1), {"Gagauz-Eli"}, "a",
+            self._identity(1), {"Gagauz-Eli"}, _AUTHOR,
         )
 
         restarted = proper_name_bank.ValidatedProperNameBank(self.path)
@@ -1836,7 +1842,12 @@ class WebhookTagTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _post(self, payload):
+    def _post(self, payload, author=True):
+        payload = copy.deepcopy(payload)
+        if author:
+            payload.setdefault("annotation", {}).setdefault(
+                "author", dict(_AUTHOR),
+            )
         with self.app.test_request_context(json=payload):
             return handlers.handle_webhook("Demo")
 
@@ -1986,7 +1997,7 @@ class WebhookTagTests(unittest.TestCase):
     def test_rejection_and_annotation_delete_remove_validated_names(self):
         identity = _sentence("book.pdf", "nested/book.pdf", 2, 1)
         self.project.validated_proper_names_bank.replace_for_identity(
-            identity, {"Gagauz-Eli"}, "annotator",
+            identity, {"Gagauz-Eli"}, _AUTHOR,
         )
 
         rejection = {
@@ -2017,7 +2028,7 @@ class WebhookTagTests(unittest.TestCase):
         )
 
         self.project.validated_proper_names_bank.replace_for_identity(
-            identity, {"Gagauz-Eli"}, "annotator",
+            identity, {"Gagauz-Eli"}, _AUTHOR,
         )
         self._post({
             "action": "ANNOTATION_DELETED",
@@ -2140,7 +2151,7 @@ class WebhookTagTests(unittest.TestCase):
         self.assertEqual(entry["original"], "Ana Sözü bir.")
         self.assertEqual(entry["corrected"], "Ana Sözü bir.")
         self.assertFalse(entry["rejected"])
-        self.assertEqual(entry["author"], "unknown")
+        self.assertEqual(entry["author"], _AUTHOR)
         self.assertEqual(entry["source"], {
             "file_name": "book.pdf",
             "relative_path": "nested/book.pdf",
@@ -2153,6 +2164,30 @@ class WebhookTagTests(unittest.TestCase):
         self.assertIn("ana", self.project.known_words)
         self.assertEqual(self._stored_entries(), self.project.tagged_data)
         self.assertFalse(self.manual_path.exists())
+
+    def test_annotation_author_is_required_and_persisted(self):
+        payload = self._approval_payload([], "Ana Sözü bir.")
+
+        response = self._post(payload, author=False)
+        self.assertEqual(response[1], 400)
+        self.assertEqual(self._stored_entries(), [])
+
+        self._post(payload)
+        entry = self._stored_entries()[0]
+        self.assertEqual(entry["author"], _AUTHOR)
+
+    def test_annotation_author_requires_both_fields(self):
+        for author in (
+            {"author_id": "user-annotator"},
+            {"author_username": "annotator"},
+            "annotator",
+        ):
+            with self.subTest(author=author):
+                payload = self._approval_payload([], "Ana Sözü bir.")
+                payload["annotation"]["author"] = author
+                response = self._post(payload, author=False)
+                self.assertEqual(response[1], 400)
+                self.assertEqual(self._stored_entries(), [])
 
     def test_curated_entry_falls_back_to_annotation_tags(self):
         tags = [
@@ -2682,7 +2717,7 @@ def _manual_entry(corrected="Ana Sözü bir.", rejected=False,
         "original": "Ana Sözü bir.",
         "corrected": corrected,
         "rejected": rejected,
-        "author": "annotator",
+        "author": _AUTHOR,
         "source": {
             "file_name": file_name,
             "relative_path": relative_path,
@@ -3094,7 +3129,7 @@ class ManualCorpusStoreTests(unittest.TestCase):
                 "original": "Missing coordinates.",
                 "corrected": "Missing coordinates.",
                 "rejected": False,
-                "author": "annotator",
+                "author": _AUTHOR,
                 "source": {"file_name": "book.pdf"},
             })
 
@@ -3239,6 +3274,7 @@ class ManualCorpusSQLiteTests(unittest.TestCase):
         for column in (
             "file_name", "relative_path", "page_nr", "sentence_index",
             "total_sentences", "tags", "created_at", "updated_at",
+            "author_id", "author_username",
         ):
             self.assertIn(column, columns)
 
@@ -4733,6 +4769,7 @@ class AsyncWebhookTests(unittest.TestCase):
         return {
             "action": "ANNOTATION_CREATED",
             "annotation": {
+                "author": dict(_AUTHOR),
                 "result": [
                     {
                         "from_name": "curated",

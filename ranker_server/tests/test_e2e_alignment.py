@@ -14,6 +14,8 @@ if str(REPO_ROOT) not in sys.path:
 if str(TEXT_TAGGER_ROOT) not in sys.path:
     sys.path.append(str(TEXT_TAGGER_ROOT))
 
+_USER = {"user_id": "user-annotator", "username": "annotator"}
+
 
 # The ranker modules import the model stack (kenlm/morfessor/sentencepiece) and
 # Flask/SDK at import time, so provide light stand-ins when those optional
@@ -267,12 +269,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
         with mock.patch.object(handlers, "project_registry", registry), \
                 mock.patch.object(handlers, "schedule_async_dispatch"), \
                 mock.patch.object(handlers, "dispatch_batch"), \
-                mock.patch.object(handlers, "start_background_rebuild"), \
-                mock.patch.object(
-                    handlers.label_studio,
-                    "resolve_user",
-                    return_value="annotator",
-                ):
+                mock.patch.object(handlers, "start_background_rebuild"):
             app = flask.Flask(__name__)
             with app.test_request_context(json=payload):
                 handlers.handle_webhook("Demo")
@@ -310,7 +307,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
             self.assertEqual(stored_tags[3]["original"], URL)
 
             # 3. Build the approval webhook; all tags reach the ranker.
-            payload = text_tagger_server.build_webhook_payload(job, RAW_TEXT)
+            payload = text_tagger_server.build_webhook_payload(job, RAW_TEXT, _USER)
             surviving_tags = payload["task"]["data"]["tags"]
             self.assertEqual(payload["annotation"]["tags"], surviving_tags)
             self.assertEqual(
@@ -368,7 +365,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
             )
 
             # 4b. Reject case carries no tags through to the ranker.
-            rejection_payload = text_tagger_server.build_rejection_payload(job)
+            rejection_payload = text_tagger_server.build_rejection_payload(job, _USER)
             self.assertNotIn("tags", rejection_payload["task"]["data"])
             self.assertNotIn("tags", rejection_payload["annotation"])
             rejected_path = Path(tmp) / "manual_rejected.jsonl"
@@ -389,7 +386,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
             self.assertNotIn("tags", rejected_entry)
 
             # 4c. Turkism case carries a full-span tag to the ranker.
-            turkism_payload = text_tagger_server.build_turkism_payload(job)
+            turkism_payload = text_tagger_server.build_turkism_payload(job, _USER)
             expected_turkism_tag = {
                 "left_pos": 0,
                 "right_pos": len(RAW_TEXT),
@@ -486,7 +483,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
             }], text=final_text)
             job = repo.get_job(job_id)
             payload = text_tagger_server.build_webhook_payload(
-                job, final_text,
+                job, final_text, _USER,
             )
 
             manual_path = Path(tmp) / "manual_approved.jsonl"
@@ -543,7 +540,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
                 "source_word": raw_text,
             }], text=raw_text)
             job = repo.get_job(job_id)
-            payload = text_tagger_server.build_webhook_payload(job, raw_text)
+            payload = text_tagger_server.build_webhook_payload(job, raw_text, _USER)
 
             manual_path = Path(tmp) / "manual_approved.jsonl"
             project, _ = self._handle_webhook(payload, manual_path)

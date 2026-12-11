@@ -22,7 +22,7 @@ services:
     environment:
       # This overrides the Dockerfile default and uses the value from your .env file
       - LABEL_STUDIO_API_KEY=${LABEL_STUDIO_API_KEY}
-      - LABEL_STUDIO_URL=http://host.docker.internal:8080
+      - LABEL_STUDIO_URL=${LABEL_STUDIO_URL}
     #depends_on:
     #  - label-studio
     networks:

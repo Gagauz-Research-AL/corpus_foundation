@@ -71,6 +71,22 @@ def _turkism_tags(task, annotation, raw_text):
     return tags
 
 
+def _annotation_author(annotation):
+    if not isinstance(annotation, dict):
+        return None
+    author = annotation.get("author")
+    if not isinstance(author, dict):
+        return None
+    author_id = str(author.get("author_id") or "").strip()
+    author_username = str(author.get("author_username") or "").strip()
+    if not author_id or not author_username:
+        return None
+    return {
+        "author_id": author_id,
+        "author_username": author_username,
+    }
+
+
 def _persist_manual_entry(project, entry):
     """Upsert one reviewed record or return an HTTP error response."""
     try:
@@ -242,17 +258,22 @@ def handle_webhook(project_name):
     project_registry._save_config(project)
 
     annotation = data.get("annotation", {})
-    completed_by = annotation.get("completed_by")
-    author = "unknown"
-    if completed_by:
-        author = label_studio.resolve_user(completed_by)
-
     action = data.get("action", "")
 
     if action in ("ANNOTATION_CREATED", "ANNOTATION_UPDATED"):
         annotation = data.get("annotation", {})
         if annotation.get("was_cancelled"):
             return jsonify({"result": "ok", "status": "ok"}), 201
+
+        author = _annotation_author(annotation)
+        if author is None:
+            return jsonify({
+                "result": "error",
+                "message": (
+                    "annotation.author with author_id and author_username "
+                    "is required"
+                ),
+            }), 400
 
         task = data.get("task", {})
         tid = task.get("id")

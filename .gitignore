@@ -1,6 +1,7 @@
 ranker_server/lm_validator/vcpkg/*
 ranker_server/lm_validator/kenlm/*
 ranker_server/tagger_files/__py_cache__
+*.env
 tagger_files/*.arpa
 tagger_files/*.bin
 tagger_files/*.json

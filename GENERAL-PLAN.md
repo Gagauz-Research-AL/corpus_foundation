@@ -69,8 +69,8 @@ also corrected to exclude rejected/skipped identities, make `model_phase`
 lifecycle-only, and remove stale KenLM when approved text becomes empty. The
 parent suite now passes 282 tests (1 skipped), the text-tagger suite passes 97
 tests, and all Node logic tests pass. Remaining work is the downstream backlog:
-the bank-distribution
-follow-up noted by §58 and §20 last. §29 and §32 are implemented by §56. §30's memory-only
+the bank-distribution follow-up noted by §58 and the local text-tagger
+authentication in §20. §29 and §32 are implemented by §56. §30's memory-only
 retrain marker is accepted residual risk because small batches make restart
 retraining cheap. §57 (directory composition refactor) is committed in parent
 `0946b9f` on 2026-12-05; the docs use the split ETL/ranker layout, and
@@ -80,8 +80,7 @@ verified, and committed: parent `599b228` (ZIP export + approved banks) and
 `7762bf4` (ETL bank ingestion), text-tagger `625d6a7` (informational
 `deromanised-auto`). Operators must currently place the exported bank files
 into the ETL directories manually; replacing that manual step is the remaining
-§58 follow-up. §20 remains deliberately last. Section 15 records the resolved
-OPEN decisions.
+§58 follow-up. Section 15 records the resolved OPEN decisions.
 
 `HANDOFF.md` is a single living per-feature brief, rewritten for each feature.
 This file is the permanent progress ledger.
@@ -1473,7 +1472,10 @@ After each stage, report:
   pass. Residual follow-up: exported banks still require manual placement in
   `initial_etl_raw_corpus/dehyphenise_files/` and
   `initial_etl_raw_corpus/deromanise_files/`.
-- §20 optional Basic authentication is deliberately deferred to the end.
+- §20 local text-tagger authentication is designed: invite-code registration,
+  `VERIFIER`/`ADMIN` roles, login password plus recovery passphrase, 12-hour
+  sessions, public default-deny ingress, and an internal health/service port.
+  Implementation is not started.
 - Documentation convention: one living `HANDOFF.md` rewritten per feature;
   `GENERAL-PLAN.md` is the permanent progress ledger.
 - Parent no longer tracks a `text-tagger` gitlink in the current tree. Text-tagger
@@ -1514,37 +1516,314 @@ pipeline. Most text-tagger items live in `/workspace/text-tagger` (out of scope
 for this repo); ranker items live in `ranker_server/ranker_server_files/`. Section 22.3 is the
 one implemented item here; its tests are up to date.
 
-## 20. Basic authentication (to implement)
+## 20. Local text-tagger authentication, roles, and service access
 
-Status: deferred to the end of the remaining backlog on 2026-12-02;
-implementation not started. Ranker-facing endpoint integration must be decided
-before auth is enabled.
+Status: implemented on 2026-12-11 for the backend, auth pages, and Vite build.
+OIDC is rejected: it would add a separate identity service and configuration.
+The text-tagger uses a single site with its own login screen, local accounts,
+and cookie sessions. Ranker-server user authentication remains out of scope.
+Docker image build was not run in this environment; Compose/Dockerfile changes
+are ready but unverified. Ranker-side `author` consumption and persistence are
+implemented in the working tree on 2026-12-11.
 
-Add HTTP Basic Auth to the text-tagger service (and optionally the ranker server
-endpoints) before exposing it beyond a trusted network.
+### 20.1 Account model
 
-Scope and requirements:
-- Protect text-tagger UI and API routes; leave `/api/ui-config` or a dedicated
-  health endpoint unauthenticated if needed for container health checks.
-- Credentials from environment/config, never committed:
-  - `TEXT_TAGGER_BASIC_USER`
-  - `TEXT_TAGGER_BASIC_PASSWORD`
-- Disable auth when both are unset (local development); enable it when set.
-- Return `401 Unauthorized` with `WWW-Authenticate: Basic realm="text-tagger"`
-  on missing/invalid credentials.
-- Use constant-time comparison (`hmac.compare_digest`).
-- Do not log credentials.
-- Document that Basic Auth must be used over TLS when exposed beyond localhost.
-- Optional: apply the same or separate credentials to ranker server
-  `/setup`, `/webhook`, `/push`, `/predict`.
-- Tests:
-  - auth disabled: requests succeed;
-  - auth enabled: missing/wrong credentials → 401;
-  - correct credentials → expected response;
-  - health check remains reachable.
-- Docker Compose / docs: wire the env vars and show an example (Docker changes
-  only if explicitly requested).
-- Out of scope: user accounts, sessions, OAuth, per-user permissions.
+- Local `users` table. No external identity provider.
+- Store only:
+  - `user_id` UUID,
+  - `username`,
+  - `password_hash`,
+  - `recovery_passphrase_hash`,
+  - `role`,
+  - `is_active`,
+  - `session_version`,
+  - timestamps.
+- Do not store email, real name, phone, IP address, or user-agent.
+- Usernames are the only user identifier stored.
+- `password_hash` is the login password, hashed with Argon2id.
+- `recovery_passphrase_hash` is the recovery passphrase, hashed with Argon2id.
+- Argon2id generates a random salt per hash and stores salt plus parameters
+  inside the encoded hash string. No separate salt column is required.
+- Never store plaintext passwords or recovery passphrases.
+- Never log passwords, recovery passphrases, tokens, cookies, or Authorization
+  headers.
+- The recovery passphrase replaces email recovery. It is separate from the login
+  password.
+- UI and code use the same term: `recovery_passphrase`.
+- Browser password-manager saving cannot be guaranteed. The UI shows a reminder
+  and copy option for the recovery passphrase instead of relying on it.
+
+### 20.2 Registration, invitations, and roles
+
+- Public registration requires an invitation code.
+- Registration is reachable only through an invite link, for example
+  `/register?invite=<code>`; `/login` has no registration form.
+- Invitation codes are stored hashed, single-use by default, and expiring.
+- Normal invitation codes create `VERIFIER`.
+- `ADMIN` invitation codes are an explicit CLI-only exception.
+- There is no public invitation creation.
+- Invalid, expired, revoked, or exhausted invitation codes are rejected.
+- Roles:
+  - `NONE` — account exists but cannot use text-tagger;
+  - `VERIFIER` — can use text-tagger;
+  - `ADMIN` — can use text-tagger; created/granted by CLI.
+- Role is loaded from the database on each request; it is not trusted from JWT
+  claims.
+- Role changes take effect on the next request.
+- Admin CLI is the backup authority:
+  - `create-user`
+  - `set-login-password`
+  - `set-recovery-passphrase`
+  - `grant-role`
+  - `revoke-role`
+  - `disable-user`
+  - `list-users`
+  - `create-invite --role VERIFIER`
+  - `create-invite --role ADMIN` only via CLI
+  - `list-invites`
+  - `revoke-invite`
+- CLI prompts for secrets; secrets are never passed as command-line arguments.
+- CLI never prints hashes or plaintext secrets except a newly generated
+  invitation code, which is shown once.
+
+### 20.3 Public pages and endpoints
+
+Public pages:
+
+- `GET /login` — sign-in only; no registration form
+- `GET /register?invite=<code>` — invite-only registration page
+- `GET /reset-password`
+- static assets required by those pages
+
+Public APIs:
+
+- `POST /api/auth/login` — `username`, `password`
+- `POST /api/auth/logout`
+- `POST /api/auth/register` — `invite_code`, `username`, `password`,
+  `recovery_passphrase`
+- `POST /api/auth/reset-password` — `username`, `recovery_passphrase`,
+  `new_password`, `new_password_confirm`, optional `new_recovery_passphrase`,
+  optional `new_recovery_passphrase_confirm`
+
+Authenticated-only:
+
+- `GET /api/auth/me`
+
+Recovery rules:
+
+- The recovery passphrase is not rotated unless `new_recovery_passphrase` is
+  provided.
+- If provided, `new_recovery_passphrase` and
+  `new_recovery_passphrase_confirm` must match.
+- `new_password` must differ from the current login password.
+- If provided, `new_recovery_passphrase` must differ from the current recovery
+  passphrase.
+- Unchanged credentials are rejected with `400` before any database write.
+- `new_password_confirm` is a typo check only.
+- A successful reset updates only the supplied credentials and revokes all
+  sessions.
+- There is no separate endpoint for changing only the recovery passphrase.
+- There is no email-based recovery.
+
+### 20.4 Sessions and cookies
+
+- JWT session cookie, signed with HS256 using a strong env secret.
+- Absolute lifetime: 12 hours.
+- No refresh token.
+- New login is expected daily.
+- Cookie names:
+  - dev HTTP: `txta_session`
+  - production HTTPS: `__Host-txta_session`
+- Cookie flags:
+  - `HttpOnly`
+  - `Secure` in production
+  - `SameSite=Strict`
+  - `Path=/`
+  - no `Domain`
+  - `Max-Age=43200`
+- JWT claims:
+  - `jti`
+  - `sub` UUID
+  - `preferred_username`
+  - `session_version`
+  - `iat`
+  - `exp`
+  - `iss`
+  - `aud`
+- `sessions` table stores `jti`, `user_id`, `created_at`, `expires_at`, and
+  `revoked_at`.
+- Every request checks the session record, expiry, revocation, user active
+  state, and role.
+- Logout revokes the session immediately.
+- Password reset, recovery passphrase change, role removal, or disable revokes
+  sessions immediately.
+- No tokens in localStorage, sessionStorage, URLs, or logs.
+
+### 20.5 Ports and default-deny routing
+
+- Public ingress: `8080`, published to the host. Default-deny.
+- Internal port: `8081`, not published to the host, Docker-network only.
+- `/health` exists only on `8081` and returns only `{"status":"ok"}`.
+- Docker healthcheck uses `http://127.0.0.1:8081/health`.
+- Ranker uses `http://text-tagger:8081`.
+- Public port never accepts the service API key.
+- Public whitelist:
+  - `GET /login`
+  - `GET /register`
+  - `GET /reset-password`
+  - login/register/reset static assets
+  - `POST /api/auth/login`
+  - `POST /api/auth/logout`
+  - `POST /api/auth/register`
+  - `POST /api/auth/reset-password`
+- Everything else on `8080` requires a valid session and `VERIFIER` or `ADMIN`.
+- `/api/ui-config` is protected.
+- Ranker service calls use `Authorization: Token <TEXT_TAGGER_SERVICE_API_KEY>`
+  on internal `8081` only.
+- Service-key endpoints are limited to task ingestion:
+  - `POST /api/projects/{id}/tasks`
+  - `POST /api/projects/{id}/import`
+- User review endpoints never accept the service key.
+- `NONE` users can authenticate but receive a pending/denied screen.
+- API requests return `401`/`403` JSON; HTML requests redirect to `/login`.
+
+### 20.6 CORS, CSRF, XSS, and headers
+
+- Same-origin only. No CORS headers by default.
+- If CORS is enabled later, allow only an exact configured origin, never `*`
+  with credentials, and send `Vary: Origin`.
+- Reject cross-origin unsafe requests using `Origin` and `Sec-Fetch-Site`.
+- `SameSite=Strict` plus Origin checks provide CSRF protection.
+- No JSONP.
+- Audit and escape all `innerHTML` usage; validate numeric attributes.
+- Final CSP served by the Python server:
+  - `default-src 'none'`
+  - `script-src 'self'`
+  - `style-src 'self'`
+  - `img-src 'self' data:`
+  - `font-src 'self'`
+  - `connect-src 'self'`
+  - `frame-ancestors 'none'`
+  - `base-uri 'none'`
+  - `form-action 'self'`
+  - `object-src 'none'`
+- No `unsafe-inline` or `unsafe-eval` in the final CSP.
+- Security headers:
+  - `X-Content-Type-Options: nosniff`
+  - `X-Frame-Options: DENY`
+  - `Referrer-Policy: no-referrer`
+  - `Cross-Origin-Opener-Policy: same-origin`
+  - `Cross-Origin-Resource-Policy: same-origin`
+  - `Permissions-Policy` disabling camera, microphone, and geolocation
+  - HSTS in production
+- `Cache-Control: no-store` on auth and API responses.
+- Request body size limits and JSON content-type enforcement on auth routes.
+- Rate-limit login, registration, and reset attempts by IP and username.
+- Generic login/reset errors to avoid user enumeration.
+
+### 20.7 Frontend build
+
+- Convert the frontend to Vite + Vue SFC.
+- Source moves to `frontend/`.
+- `App.vue` holds the template, script, and styles.
+- `logic.js` converts to ESM; Node logic tests update accordingly.
+- Build output goes to `static/`.
+- Vue templates are precompiled; the runtime compiler is removed.
+- Node is used only in the Docker build stage.
+- Multi-stage Docker build uses normal Docker layer caching.
+- No persistent builder volume and no separate production builder container.
+- BuildKit is optional; the default Docker layer cache is sufficient.
+- The final runtime image contains Python and built static assets only.
+- Auth pages (`/login`, `/reset-password`) are simple static pages, not part of
+  the main Vue app bundle.
+
+### 20.8 Session-expired UX
+
+- Page-load `401` redirects to `/login?expired=1`.
+- Mutation `401` during approval, rejection, tagging, or saving:
+  - keeps the current editor state,
+  - shows a blocking modal,
+  - modal opens `/login?expired=1` in a new tab with `noopener`,
+  - after login, the user returns to the original tab, closes the modal, and
+    retries the action.
+- No redirect during active editing and no editor-state serialization.
+
+### 20.9 Identity payload
+
+- Use a single author object; do not send `completed_by`.
+- Shape:
+
+```json
+{
+  "annotation": {
+    "author": {
+      "author_id": "550e8400-e29b-41d4-a716-446655440000",
+      "author_username": "alice"
+    }
+  }
+}
+```
+
+- `author_id` is the user UUID from the session `sub` claim.
+- No duplicate user ID.
+- Apply the same object to approval, rejection, turkism, reopen, and unapprove
+  payloads.
+- The ranker requires the object, persists `author_id` and `author_username`, and returns it nested as `author`.
+
+### 20.10 Secrets and build configuration
+
+- The text-tagger repository is intended to be public. Never commit real
+  secrets, credentials, databases, or `.env` files.
+- `.env` is git-ignored and is the only place for local/production secrets.
+- A committed `.env.template` documents every required variable with safe
+  placeholder values; it must never contain a real secret.
+- Docker Compose loads the runtime environment from `.env` via `env_file`
+  (and/or variable substitution). The Docker build itself receives no secrets.
+- Required secret variables:
+  - `TEXT_TAGGER_SESSION_SECRET` — HS256 signing secret; generate with a
+    cryptographically secure random source.
+  - `TEXT_TAGGER_SERVICE_API_KEY` — ranker-to-text-tagger service token.
+- Non-secret runtime variables include `TEXT_TAGGER_ENV`,
+  `TEXT_TAGGER_SESSION_TTL_SECONDS`, `TEXT_TAGGER_INTERNAL_PORT`, `AUTH_DB`,
+  `BACKLOG_DB`, `RANKER_SERVER_URL`, and pagination limits.
+- `AUTH_DB` and `BACKLOG_DB` must point outside tracked paths; SQLite files and
+  WAL sidecars are git-ignored.
+- Local development may load `.env` automatically, but production should inject
+  the same variables through Docker Compose or the deployment environment.
+- Before every commit, inspect `git status`/`git diff` for leaked secrets and
+  verify `.env` is ignored. If a secret is ever committed, rotate it
+  immediately; deleting the file is not sufficient because Git history keeps
+  the value.
+
+### 20.11 Tests
+
+- Argon2id hash/verify and salt presence.
+- Invitation registration creates the invited role.
+- Invalid/expired/used/revoked invite rejected.
+- `NONE` user denied; `VERIFIER` allowed.
+- `ADMIN` invite only via CLI.
+- Login, logout, and reset.
+- Reset revokes sessions.
+- Recovery passphrase optional rotation.
+- JWT expiry, tamper, bad signature, and revoked `jti`.
+- Cookie flags and dev/prod names.
+- Default-deny route coverage.
+- Public whitelist works.
+- Service key only on internal service routes; rejected on public port and user
+  routes.
+- CORS/Origin rejection.
+- Security headers and strict CSP.
+- Author object present and `completed_by` absent.
+- Vite build smoke test.
+- XSS escaping and static path traversal.
+
+Out of scope:
+
+- OIDC or external identity providers,
+- email-based recovery,
+- email storage,
+- ranker-server user authentication,
+- per-object permissions beyond the role gate.
 
 ## 21. Known text-tagger bugs to fix
 
@@ -1600,13 +1879,17 @@ Status: §22.1, §22.2, and §22.3 are implemented.
    - Use the existing logging style; do not log credentials or full secrets.
    - Decide whether logs live in text-tagger, the ranker, or both.
 
-2) **Persisted review format (implemented).**
+2) **Persisted review format (implemented; author target shape deferred).**
    - The ranker's `manual_tagged_corpus.json` now stores one array containing
      both approved and rejected records:
      - approved: `original`, `corrected`, `rejected: false`, `author`, `source`,
        `tags`;
      - rejected: `original`, `corrected: null`, `rejected: true`, `author`,
        `source` (no `tags`).
+   - Author shape for the text-tagger payload and ranker persistence:
+     `author: { "author_id": "<uuid>", "author_username": "alice" }`.
+     The ranker requires this object, stores `author_id` and `author_username`
+     separately, and returns it nested as `author`. Do not send `completed_by`.
    - `source` stores `file_name`, `relative_path`, `page_nr`, `sentence_index`,
      and `total_sentences`; `relative_path` flows from Stage 2 through Stage 5
      task data.
@@ -2785,7 +3068,8 @@ CREATE TABLE IF NOT EXISTS manual_corpus (
     original        TEXT NOT NULL,
     corrected       TEXT,
     rejected        INTEGER NOT NULL CHECK (rejected IN (0, 1)),
-    author          TEXT,
+    author_id       TEXT NOT NULL,
+    author_username TEXT NOT NULL,
     total_sentences INTEGER,
     tags            TEXT CHECK (tags IS NULL OR json_valid(tags)),
     created_at      TEXT NOT NULL,
@@ -3824,7 +4108,10 @@ Tests:
 
 Status: implemented and verified on 2026-12-05. Implements the first iteration
 of §29 and §32 as a dictionary-membership tag. The earlier `high-perplexity`
-threshold iteration was replaced. Auth (§20) remains deferred to the end.
+threshold iteration was replaced. Auth (§20) is now designed as local
+invite-code registration with roles, login password plus recovery passphrase,
+12-hour cookie sessions, default-deny public ingress, and an internal
+health/service port.
 
 Goal:
 - Show operators which words are absent from the approved dictionary without
@@ -4195,3 +4482,7 @@ Why it is only a research note:
 Decision: do not replace persisted models with RAM-only storage in the current
 pass. Consider it only with separate approval, measured peak-RAM/latency data,
 and a documented recovery story for failed startup training.
+
+
+### 60 Vulnerabilities
+- Need to check for common vulnerabilities like SQL injection vulnerability (solution: all SQL queries must use parametrised queries)

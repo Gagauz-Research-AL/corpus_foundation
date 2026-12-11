@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS validated_proper_names (
     page_nr         INTEGER NOT NULL,
     sentence_index  INTEGER NOT NULL,
     name            TEXT NOT NULL,
-    author          TEXT NOT NULL,
+    author_id       TEXT NOT NULL,
+    author_username TEXT NOT NULL,
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
     PRIMARY KEY (file_name, relative_path, page_nr, sentence_index, name)
@@ -21,6 +22,18 @@ CREATE TABLE IF NOT EXISTS validated_proper_names (
 CREATE INDEX IF NOT EXISTS validated_proper_names_name
 ON validated_proper_names (name);
 """
+
+
+def _author_fields(author):
+    if not isinstance(author, dict):
+        raise ValueError("validated proper name author must be an object")
+    author_id = str(author.get("author_id") or "").strip()
+    author_username = str(author.get("author_username") or "").strip()
+    if not author_id or not author_username:
+        raise ValueError(
+            "validated proper name author requires author_id and author_username"
+        )
+    return author_id, author_username
 
 
 class ValidatedProperNameBank:
@@ -58,6 +71,7 @@ class ValidatedProperNameBank:
 
     def replace_for_identity(self, identity, names, author, timestamp=None):
         identity_key = _identity_tuple(identity)
+        author_id, author_username = _author_fields(author)
         timestamp = timestamp or utc_now_iso()
         unique_names = []
         seen = set()
@@ -93,14 +107,15 @@ class ValidatedProperNameBank:
                     """
                     INSERT INTO validated_proper_names (
                         file_name, relative_path, page_nr, sentence_index,
-                        name, author, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        name, author_id, author_username, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
                             *identity_key,
                             name,
-                            str(author or ""),
+                            author_id,
+                            author_username,
                             existing.get(name, timestamp),
                             timestamp,
                         )

@@ -93,7 +93,10 @@ def main():
             "original": top_text,
             "corrected": top_text,
             "rejected": False,
-            "author": "test",
+            "author": {
+                "author_id": "user-test",
+                "author_username": "test",
+            },
             "source": {
                 "file_name": project._sentences[top["idx"]]["file_name"],
                 "relative_path": project._sentences[top["idx"]].get("relative_path", ""),
