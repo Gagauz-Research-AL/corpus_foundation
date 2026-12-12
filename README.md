@@ -392,3 +392,12 @@ Or target the largest suites:
 cd ranker_server
 python3 -B -m unittest tests.test_ranker_server tests.test_e2e_alignment
 ```
+
+The strict lorem integration test bootstraps its own dependencies and is included in the normal suite:
+
+```bash
+cd ranker_server
+python3 -B -m unittest tests.test_ranker_ranking_lorem.StrictLoremRankingTests -v
+```
+
+On first run it installs Morfessor into the ignored `ranker_server/tests/.test-deps` folder and uses existing KenLM binaries when found; if they are missing, it builds KenLM there. No environment variables or manual setup are required. Do not commit KenLM binaries or generated models; the repository tracks only the text fixture at `ranker_server/tests/fixtures/lorem_ipsum.txt`.

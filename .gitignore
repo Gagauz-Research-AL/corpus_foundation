@@ -1,5 +1,7 @@
 ranker_server/lm_validator/vcpkg/*
 ranker_server/lm_validator/kenlm/*
+ranker_server/tests/.test-deps/
+LM number fitler test/
 *.env
 *__pycache__*
 initial_etl_raw_corpus/build_utils/output

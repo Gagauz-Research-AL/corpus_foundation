@@ -81,15 +81,40 @@ python3 -B -m unittest tests.test_ranker_server tests.test_e2e_alignment
 
 Results:
 
-- Full suite: 283 tests, 1 skipped, OK.
+- Full suite: 283 tests, 0 skipped, OK (strict lorem bootstrap enabled).
 - Targeted suite: 167 tests, OK.
 - `python3 -m py_compile` on changed modules: OK.
 - `git diff --check`: clean.
 - Acceptance grep: no remaining references to buffered mode, flush seconds,
   periodic flusher, timer factory, or the removed env parsers.
 
+## Follow-up: strict lorem integration test (2026-12-12)
+
+- The test previously pointed at an untracked lorem file under the refactored
+  path and could not be run from the repository fixtures.
+- Added the text-only fixture
+  `ranker_server/tests/fixtures/lorem_ipsum.txt`; no KenLM binaries or model
+  artifacts were added to Git.
+- Added `LM number fitler test/` to `.gitignore` so the experiment directory and
+  its binaries/models cannot be committed accidentally.
+- Added `ranker_server/tests/_test_deps.py`, which installs Morfessor into the
+  ignored `ranker_server/tests/.test-deps` folder and finds or builds KenLM
+  there. No environment variables or manual setup are required.
+- Verified with the normal system Python, no extra parameters:
+
+```bash
+cd ranker_server
+python3 -B -m unittest tests.test_ranker_ranking_lorem.StrictLoremRankingTests -v
+python3 -B -m unittest discover -s tests -p 'test_*.py'
+```
+
+- Result: strict lorem test OK (top 10 is 10 lorem / 0 Gagauz); full suite 283
+  tests, 0 skipped.
+
 ## Status
 
+- Strict lorem integration test now auto-bootstraps and runs in the normal
+  suite; no binary artifacts were added to Git.
 - §61 is complete locally; no commit or push was made for this follow-up.
 - Next remaining backlog: §58 manual bank-distribution follow-up and §20 local
   text-tagger authentication.

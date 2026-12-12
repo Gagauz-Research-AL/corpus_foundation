@@ -7,8 +7,8 @@ without the original conversation. Read it fully before touching code.
 
 Status: core Stages 1-5 are implemented and the corpus artifacts have been
 regenerated (155 files, 44,348 exported tasks, 0 inline XML tags). The full test
-suite passes (282 tests; the strict lorem integration test is skipped in the
-default environment and passes with the experiment venv). `relative_path` is a
+suite passes (283 tests; the strict lorem integration test bootstraps its
+dependencies automatically). `relative_path` is a
 directory-only prefix implemented in Stages 1-2 and passed through Stage 5 into
 ranker task data. Stage 2 is byte-for-byte idempotent across
 reruns. The manual review schema (§22.2) is implemented: `original` /
@@ -2188,8 +2188,13 @@ Implementation:
     sentences, evaluates the remaining 47 Gagauz sentences mixed with 50 lorem
     sentences, and asserts strict all-top-10 lorem. Morfessor is seeded with
     `20261127` for deterministic runs. The test passes after removing the three
-    poem-like eval sentences. It is skipped when Morfessor or KenLM binaries are
-    absent.
+    poem-like eval sentences. The test bootstraps Morfessor and KenLM on first
+    run and skips only if bootstrap fails.
+  - The lorem text is tracked at
+    `ranker_server/tests/fixtures/lorem_ipsum.txt`; KenLM binaries are never
+    committed. `ranker_server/tests/_test_deps.py` installs Morfessor into the
+    ignored `ranker_server/tests/.test-deps` folder and finds or builds KenLM
+    there. No environment variables or manual setup are required.
 - No changes to `background.py`, `dispatch.py`, score formula, text-tagger, or
   Docker.
 
@@ -2209,8 +2214,11 @@ Tests:
 Verification:
 - `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest discover -s ranker_server/tests -p 'test_*.py' -v`
   → 179 tests OK, 1 skipped locally.
-- `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server /tmp/lm_number_fitler_venv/bin/python -B -m unittest ranker_server.tests.test_ranker_ranking_lorem.StrictLoremRankingTests -v`
-  → OK; top 10 is 10 lorem / 0 Gagauz.
+- `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=initial_etl_raw_corpus:ranker_server python3 -B -m unittest ranker_server.tests.test_ranker_ranking_lorem.StrictLoremRankingTests -v`
+  → OK; top 10 is 10 lorem / 0 Gagauz. Update (2026-12-12): the test reads the
+  tracked `ranker_server/tests/fixtures/lorem_ipsum.txt` and bootstraps
+  Morfessor and KenLM automatically into the ignored
+  `ranker_server/tests/.test-deps` folder.
 - Stable across `PYTHONHASHSEED=0`, `1`, and `2`.
 
 ## 34. Text-tagger: floating first replacement candidate near the word

@@ -13,10 +13,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+TEST_DIR = Path(__file__).resolve().parent
+if str(TEST_DIR) not in sys.path:
+    sys.path.insert(0, str(TEST_DIR))
+
 from ranker_server_files import background
 from ranker_server_files.nlp.scorer import SentenceScorer, tokenize_morph
 from ranker_server_files.nlp.sentence_splitter import _split_sentences
 from ranker_server_files.nlp.utils import extract_words, normalize_lm_text
+
+from _test_deps import ensure_morfessor, find_kenlm_bin
 
 try:
     import morfessor as _morfessor
@@ -24,26 +30,10 @@ except Exception:
     _morfessor = None
 
 
-FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "gagauz_200.json"
-LOREM_PATH = (
-    REPO_ROOT
-    / "ranker_server_files"
-    / "LM number fitler test"
-    / "texts"
-    / "lorem_ipsum.txt"
-)
-KENLM_CANDIDATES = (
-    REPO_ROOT / "lm_validator" / "kenlm" / "build" / "bin",
-    Path("/workspace/corpus_foundation/lm_validator/vcpkg/installed/x64-linux/tools/kenlm"),
-)
-KENLM_BIN = next(
-    (
-        candidate
-        for candidate in KENLM_CANDIDATES
-        if all((candidate / name).exists() for name in ("lmplz", "build_binary", "query"))
-    ),
-    None,
-)
+FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures"
+FIXTURE_PATH = FIXTURE_DIR / "gagauz_200.json"
+LOREM_PATH = FIXTURE_DIR / "lorem_ipsum.txt"
+KENLM_BIN = None
 MORFESSOR_PLACEHOLDER = "\u6570"
 STRICT_TOP_N = 10
 
@@ -200,11 +190,19 @@ class BackgroundRankingTests(unittest.TestCase):
         self.assertEqual(project.ranker.train_count, 1)
 
 
-@unittest.skipUnless(
-    _morfessor is not None and KENLM_BIN is not None,
-    "requires morfessor and KenLM binaries",
-)
 class StrictLoremRankingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        global _morfessor, KENLM_BIN
+        if _morfessor is None:
+            _morfessor = ensure_morfessor()
+        if KENLM_BIN is None:
+            KENLM_BIN = find_kenlm_bin()
+        if _morfessor is None or KENLM_BIN is None or not LOREM_PATH.is_file():
+            raise unittest.SkipTest(
+                "could not bootstrap morfessor, KenLM binaries, or lorem fixture"
+            )
+
     def test_top_ten_are_all_lorem_ipsum(self):
         texts = load_fixture_texts()
         train_texts = texts[:150]
