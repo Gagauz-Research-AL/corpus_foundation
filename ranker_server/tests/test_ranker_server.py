@@ -2077,6 +2077,26 @@ class WebhookTagTests(unittest.TestCase):
         self.assertEqual(self._stored_entries(), [])
         self.assertFalse(self.manual_path.exists())
 
+    def test_repository_write_failure_returns_500_without_mutation(self):
+        payload = self._approval_payload([], "Ana Sözü bir.")
+
+        with mock.patch.object(
+            self.project.manual_corpus._repository,
+            "upsert",
+            side_effect=OSError("disk full"),
+        ):
+            response = self._post(payload)
+
+        self.assertEqual(response[1], 500)
+        self.assertEqual(self.project.tagged_data, [])
+        self.assertEqual(self.project.known_words, set())
+        self.assertEqual(self.project.ranker._tagged_texts, [])
+        self.assertEqual(self.project.dataset_revision, 0)
+        self.assertFalse(self.project.needs_retrain)
+        self.assertEqual(self.project.annotated_ids, set())
+        self.assertEqual(self._stored_entries(), [])
+        self.assertFalse(self.manual_path.exists())
+
     def test_approval_without_curated_text_returns_400_without_mutation(self):
         task_data = {
             "raw_text": "Ana Sözü bir.",
@@ -2754,30 +2774,6 @@ def _span_tag(corrected, tag_type, source_word, **extra):
     return tag
 
 
-class _FakeTimer:
-    def __init__(self, interval, callback):
-        self.interval = interval
-        self.callback = callback
-        self.started = False
-        self.cancelled = False
-
-    def start(self):
-        self.started = True
-
-    def cancel(self):
-        self.cancelled = True
-
-
-class _FakeTimerFactory:
-    def __init__(self):
-        self.timers = []
-
-    def __call__(self, interval, callback):
-        timer = _FakeTimer(interval, callback)
-        self.timers.append(timer)
-        return timer
-
-
 class ManualCorpusIdentityTests(unittest.TestCase):
     def test_identity_normalizes_strings_and_numeric_coordinates(self):
         self.assertEqual(
@@ -3169,80 +3165,6 @@ class ManualCorpusStoreTests(unittest.TestCase):
         self.assertEqual(self.project.dataset_revision, 0)
         self.assertFalse(self.project.needs_retrain)
         self.assertEqual(self._stored_entries(), [])
-
-    def test_buffered_mode_acks_in_memory_then_flushes_on_fixed_tick(self):
-        factory = _FakeTimerFactory()
-        store = self._store(
-            buffered_mode=True, flush_seconds=7, timer_factory=factory,
-        )
-
-        store.upsert(_manual_entry(corrected="First sentence."))
-
-        self.assertFalse(self.path.exists())
-        self.assertEqual(self._stored_entries(), [])
-        self.assertEqual(len(factory.timers), 1)
-        self.assertEqual(factory.timers[0].interval, 7)
-        self.assertTrue(factory.timers[0].started)
-        self.assertTrue(store._flusher.hasPendingChanges)
-        self.assertEqual(self.project.ranker._tagged_texts, ["First sentence."])
-        self.assertEqual(self.project.dataset_revision, 1)
-        self.assertTrue(self.project.needs_retrain)
-
-        factory.timers[0].callback()
-
-        self.assertEqual(self._stored_entries(), self.project.tagged_data)
-        self.assertFalse(self.path.exists())
-        self.assertFalse(store._flusher.hasPendingChanges)
-        self.assertEqual(len(factory.timers), 2)
-        self.assertTrue(factory.timers[1].started)
-
-        with mock.patch.object(store._repository, "upsert_many") as write:
-            factory.timers[1].callback()
-        write.assert_not_called()
-        self.assertEqual(len(factory.timers), 3)
-
-        store.close()
-        self.assertTrue(factory.timers[2].cancelled)
-
-    def test_buffered_close_flushes_pending_changes(self):
-        factory = _FakeTimerFactory()
-        store = self._store(
-            buffered_mode=True, flush_seconds=7, timer_factory=factory,
-        )
-        store.upsert(_manual_entry(corrected="Pending sentence."))
-
-        store.close()
-
-        self.assertEqual(self._stored_entries(), self.project.tagged_data)
-        self.assertFalse(self.path.exists())
-        self.assertTrue(factory.timers[0].cancelled)
-        self.assertFalse(store._flusher.hasPendingChanges)
-
-    def test_failed_buffered_flush_keeps_changes_pending_for_retry(self):
-        factory = _FakeTimerFactory()
-        store = self._store(
-            buffered_mode=True, flush_seconds=7, timer_factory=factory,
-        )
-        store.upsert(_manual_entry(corrected="Pending sentence."))
-
-        with mock.patch.object(
-            store._repository, "upsert_many", side_effect=OSError("disk full"),
-        ):
-            with self.assertLogs(manual_corpus.logger, level="ERROR"):
-                factory.timers[0].callback()
-
-        self.assertTrue(store._flusher.hasPendingChanges)
-        self.assertEqual(len(factory.timers), 2)
-        self.assertEqual(self._stored_entries(), [])
-        self.assertFalse(self.path.exists())
-        self.assertEqual(self.project.dataset_revision, 1)
-
-        factory.timers[1].callback()
-        self.assertFalse(store._flusher.hasPendingChanges)
-        self.assertEqual(self._stored_entries(), self.project.tagged_data)
-        self.assertFalse(self.path.exists())
-        store.close()
-
 
 class ManualCorpusSQLiteTests(unittest.TestCase):
     def setUp(self):
@@ -4360,25 +4282,6 @@ class ModelPhasePersistenceTests(unittest.TestCase):
 
 
 class ManualCorpusConfigTests(unittest.TestCase):
-    def test_bool_env_parser_accepts_explicit_values_and_default(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(ranker_config._parse_bool_env("MODE", False))
-        for raw in ("1", "true", "YES", "on"):
-            with self.subTest(raw=raw):
-                with mock.patch.dict(os.environ, {"MODE": raw}, clear=True):
-                    self.assertTrue(ranker_config._parse_bool_env("MODE", False))
-        for raw in ("0", "false", "NO", "off"):
-            with self.subTest(raw=raw):
-                with mock.patch.dict(os.environ, {"MODE": raw}, clear=True):
-                    self.assertFalse(ranker_config._parse_bool_env("MODE", True))
-
-    def test_bool_env_parser_rejects_invalid_values(self):
-        for raw in ("", "maybe", "2"):
-            with self.subTest(raw=raw):
-                with mock.patch.dict(os.environ, {"MODE": raw}, clear=True):
-                    with self.assertRaises(ValueError):
-                        ranker_config._parse_bool_env("MODE", False)
-
     def test_choice_env_parser_accepts_default_and_case_insensitive_values(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(
@@ -4403,17 +4306,6 @@ class ManualCorpusConfigTests(unittest.TestCase):
                         ranker_config._parse_choice_env(
                             "TOKENIZER", "morph", {"morph", "spm"},
                         )
-
-    def test_positive_int_env_parser_rejects_invalid_values(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(ranker_config._parse_positive_int_env("SECONDS", 60), 60)
-        with mock.patch.dict(os.environ, {"SECONDS": "15"}, clear=True):
-            self.assertEqual(ranker_config._parse_positive_int_env("SECONDS", 60), 15)
-        for raw in ("", "0", "-1", "1.5", "abc"):
-            with self.subTest(raw=raw):
-                with mock.patch.dict(os.environ, {"SECONDS": raw}, clear=True):
-                    with self.assertRaises(ValueError):
-                        ranker_config._parse_positive_int_env("SECONDS", 60)
 
 
 

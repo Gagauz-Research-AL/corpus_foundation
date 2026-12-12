@@ -473,93 +473,18 @@ def rebuild_manual_caches(project):
     project.ranker._tagged_texts = tagged_texts
 
 
-def _default_timer_factory(interval_seconds, callback):
-    timer = threading.Timer(interval_seconds, callback)
-    timer.daemon = True
-    return timer
-
-
-class ManualCorpusPeriodicFlusher:
-    """Fixed-interval flusher that only writes when changes are pending."""
-
-    def __init__(self, flush, interval_seconds, timer_factory=None):
-        self._flush = flush
-        self.interval_seconds = interval_seconds
-        self._timer_factory = timer_factory or _default_timer_factory
-        self._lock = threading.Lock()
-        self._timer = None
-        self._closed = False
-        self.hasPendingChanges = False
-
-    def mark_pending(self):
-        with self._lock:
-            if self._closed:
-                return
-            self.hasPendingChanges = True
-            if self._timer is None:
-                self._schedule_locked()
-
-    def mark_flushed(self):
-        with self._lock:
-            self.hasPendingChanges = False
-
-    def _schedule_locked(self):
-        self._timer = self._timer_factory(self.interval_seconds, self._tick)
-        self._timer.start()
-
-    def _tick(self):
-        with self._lock:
-            self._timer = None
-            if self._closed:
-                return
-            pending = self.hasPendingChanges
-        if pending:
-            try:
-                self._flush()
-            except Exception:
-                logger.exception("Buffered manual corpus flush failed; keeping changes pending")
-        with self._lock:
-            if not self._closed:
-                self._schedule_locked()
-
-    def close(self):
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            timer = self._timer
-            self._timer = None
-            pending = self.hasPendingChanges
-        if timer is not None:
-            timer.cancel()
-        if pending:
-            self._flush()
-
-
 class ManualCorpusStore:
     """Owns the in-memory manual-corpus records and their SQLite state."""
 
-    def __init__(self, project, db_path, export_path, entries, buffered_mode=False,
-                 flush_seconds=60, timer_factory=None):
+    def __init__(self, project, db_path, export_path, entries):
         self.project = project
         self.db_path = Path(db_path)
         self.export_path = Path(export_path)
         self.path = self.export_path
         self.entries = entries
-        self.buffered_mode = bool(buffered_mode)
         self._lock = threading.RLock()
         self._closed = False
-        self._dirty = set()
         self._repository = ManualCorpusRepository(self.db_path)
-        self._flusher = None
-        if self.buffered_mode:
-            self._flusher = ManualCorpusPeriodicFlusher(
-                self._flush_pending, flush_seconds, timer_factory=timer_factory,
-            )
-            logger.warning(
-                "[%s] Manual corpus buffered mode enabled; flushing every %ss",
-                getattr(project, "name", "?"), flush_seconds,
-            )
 
     def upsert(self, entry):
         entry = normalize_manual_entry_tags(entry)
@@ -577,14 +502,10 @@ class ManualCorpusStore:
         with self._lock:
             if self._closed:
                 raise RuntimeError("manual corpus store is closed")
-            if not self.buffered_mode:
-                self._repository.upsert(entry)
+            self._repository.upsert(entry)
             self._replace_entry(key, entry)
             rebuild_manual_caches(self.project)
             self.project.mark_dataset_changed()
-            if self._flusher is not None:
-                self._dirty.add(key)
-                self._flusher.mark_pending()
 
     def _replace_entry(self, key, entry):
         new_entries = [
@@ -594,26 +515,7 @@ class ManualCorpusStore:
         new_entries.append(entry)
         self.entries[:] = new_entries
 
-    def _pending_entries(self):
-        return [
-            entry for entry in self.entries
-            if identity_key(entry) in self._dirty
-        ]
-
-    def _flush_pending(self):
-        with self._lock:
-            if self._flusher is None or not self._flusher.hasPendingChanges:
-                return
-            self._repository.upsert_many(self._pending_entries())
-            self._dirty.clear()
-            self._flusher.mark_flushed()
-
-    def flush(self):
-        if self._flusher is not None:
-            self._flush_pending()
-
     def export_with_entries(self):
-        self.flush()
         with self._lock:
             if self._closed:
                 raise RuntimeError("manual corpus store is closed")
@@ -636,20 +538,14 @@ class ManualCorpusStore:
             if self._closed:
                 return
             self._closed = True
-            flusher = self._flusher
-        try:
-            if flusher is not None:
-                flusher.close()
-        finally:
-            with self._lock:
-                self._repository.close()
+            self._repository.close()
 
 
-def register_atexit_flush(store):
+def register_atexit_close(store):
     def close_store():
         try:
             store.close()
         except Exception:
-            logger.exception("Could not flush manual corpus during shutdown")
+            logger.exception("Could not close manual corpus during shutdown")
 
     atexit.register(close_store)

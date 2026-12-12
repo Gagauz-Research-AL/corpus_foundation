@@ -223,8 +223,6 @@ python3 ranker_server/ranker_server.py
 | `RANKER_PORT` | `9090` | Server listen port |
 | `RANKER_PROJECTS_DIR` | `ranker_projects` | Directory containing per-project config and data |
 | `RANKER_TOKENIZER` | `morph` | Scoring/training tokenizer: `morph` or `spm`; restart and retrain after changing |
-| `RANKER_MANUAL_CORPUS_BUFFERED_MODE` | `false` | Buffer manual-corpus writes in memory and flush on a fixed interval; intended for development only |
-| `RANKER_MANUAL_CORPUS_FLUSH_SECONDS` | `60` | Positive flush interval for buffered mode; invalid values fail startup |
 
 **Setup in Label Studio:**
 - Settings → Machine Learning → Add Model → `http://localhost:9090`
@@ -271,7 +269,7 @@ The ranker server stores both approved and rejected reviews in the per-project `
 
 Records are identified by `(source.file_name, source.relative_path, source.page_nr, source.sentence_index)`. The SQLite primary key prevents duplicate identities; a repeated approval or rejection replaces the row, preserving `created_at` and refreshing `updated_at`, and moves it to the end of export order. The latest submission wins regardless of approved/rejected state. Incoming records with a missing/empty `file_name` or invalid numeric coordinates are rejected with HTTP 400 before memory, disk, or training caches are changed. An empty `relative_path` is valid for flat files.
 
-Immediate mode is the default: the webhook acknowledges success only after the SQLite upsert commits. Buffered development mode commits to memory first, acknowledges immediately, and writes only dirty identities on the configured tick; shutdown also flushes. A failed buffered write keeps those identities pending for retry. Export flushes pending writes first, reads rows in insertion order, atomically writes `manual_tagged_corpus.jsonl`, and packages that JSONL with the two approved term banks into `manual_corpus_export.zip`. An approved record whose identity has no matching `import.json` sentence is a hard anomaly: the server logs it, rejects the upsert with HTTP 400, and fails project load or training until the data is corrected. Rejected records may refer to missing imports but still count toward import-review coverage.
+The webhook acknowledges success only after the SQLite upsert commits. A failed write returns HTTP 500 and leaves memory, caches, dataset revision, and stored rows unchanged. Export reads committed rows in insertion order, atomically writes `manual_tagged_corpus.jsonl`, and packages that JSONL with the two approved term banks into `manual_corpus_export.zip`. An approved record whose identity has no matching `import.json` sentence is a hard anomaly: the server logs it, rejects the upsert with HTTP 400, and fails project load or training until the data is corrected. Rejected records may refer to missing imports but still count toward import-review coverage.
 
 After each upsert, `known_words` and the corrected-text cache `ranker._tagged_texts` are rebuilt from approved records so approve→reject and reject→approve transitions stay consistent. Every rebuild uses `ProjectState.tokenizer_texts()` for the selected tokenizer and `ProjectState.approved_texts()` for its KenLM. `tokenizer_texts()` keeps unreviewed imports, replaces approved identities with their corrected text, and excludes rejected/skipped identities. When approved text is empty, the old LM is removed; when no tokenizer text remains, the model artifacts are cleared.
 

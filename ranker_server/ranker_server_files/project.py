@@ -7,8 +7,6 @@ from ranker_server_files.nlp.sentence_ranker import SentenceRanker
 
 from ranker_server_files.config import (
     DEFAULT_BATCH_SIZE,
-    MANUAL_CORPUS_BUFFERED_MODE,
-    MANUAL_CORPUS_FLUSH_SECONDS,
     RANKER_PROJECTS_DIR,
     RANKER_TOKENIZER,
 )
@@ -20,7 +18,7 @@ from ranker_server_files.manual_corpus import (
     import_identity_keys,
     is_approved_entry,
     rebuild_manual_caches,
-    register_atexit_flush,
+    register_atexit_close,
     validate_approved_entries,
 )
 from ranker_server_files.manual_corpus_sqlite import ManualCorpusRepository
@@ -344,10 +342,8 @@ class ProjectRegistry:
             project.manual_db_path,
             project.manual_path,
             project.tagged_data,
-            buffered_mode=MANUAL_CORPUS_BUFFERED_MODE,
-            flush_seconds=MANUAL_CORPUS_FLUSH_SECONDS,
         )
-        register_atexit_flush(project.manual_corpus)
+        register_atexit_close(project.manual_corpus)
 
         project.validated_proper_names_bank.initialize()
         project.validated_proper_names = (
