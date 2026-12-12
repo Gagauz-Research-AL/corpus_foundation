@@ -1,3 +1,5 @@
+import copy
+import io
 import json
 import math
 import os
@@ -7,6 +9,7 @@ import tempfile
 import threading
 import types
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -15,14 +18,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+_AUTHOR = {
+    "author_id": "user-annotator",
+    "author_username": "annotator",
+}
+
 
 # The ranker tests must stay fast and isolated. The server modules import the
 # model stack (kenlm/morfessor/sentencepiece) and Flask/SDK at import time, so
 # provide light stand-ins when those optional runtime packages are absent.
 try:
-    import tagger_files.trainer  # noqa: F401
+    import ranker_server_files.nlp.trainer  # noqa: F401
 except Exception:
-    _trainer_stub = types.ModuleType("tagger_files.trainer")
+    _trainer_stub = types.ModuleType("ranker_server_files.nlp.trainer")
 
     class _SentenceTrainer:
         def __init__(self, *args, **kwargs):
@@ -32,7 +40,7 @@ except Exception:
             return {}
 
     _trainer_stub.SentenceTrainer = _SentenceTrainer
-    sys.modules["tagger_files.trainer"] = _trainer_stub
+    sys.modules["ranker_server_files.nlp.trainer"] = _trainer_stub
 
 try:
     import flask
@@ -118,9 +126,13 @@ from ranker_server_files import (
     proper_name_bank,
     tag_candidates,
 )
-from tagger_files.scorer import novelty_fallback_score
-from tagger_files.sentence_ranker import SentenceRanker
-from tagger_files.utils import TOKENIZATION_VERSION, TOKENIZATION_VERSION_FILE
+from ranker_server_files.nlp.scorer import novelty_fallback_score
+from ranker_server_files.nlp.sentence_ranker import SentenceRanker
+from ranker_server_files.nlp import sentence_ranker as sentence_ranker_module
+from ranker_server_files.nlp.utils import (
+    TOKENIZATION_VERSION,
+    TOKENIZATION_VERSION_FILE,
+)
 
 
 class _FakeRanker:
@@ -131,6 +143,7 @@ class _FakeRanker:
         self.trained_approved = []
         self.trained_phase = None
         self._has_trained_pair = False
+        self.clear_count = 0
         self.load_persisted_calls = 0
 
     def load_persisted_models(self):
@@ -152,12 +165,16 @@ class _FakeRanker:
         self.trained_phase = "bootstrap"
         self._has_trained_pair = bool(approved_texts)
 
-    def _train_approved_only(self, approved_texts):
+    def _train_approved_only(self, tokenizer_texts, approved_texts):
         self.train_count += 1
-        self.trained_texts = list(approved_texts)
+        self.trained_texts = list(tokenizer_texts)
         self.trained_approved = list(approved_texts)
         self.trained_phase = "approved_only"
-        self._has_trained_pair = True
+        self._has_trained_pair = bool(approved_texts)
+
+    def _clear_selected_models(self):
+        self.clear_count += 1
+        self._has_trained_pair = False
 
 
 class LoadOrCreateTests(unittest.TestCase):
@@ -383,7 +400,7 @@ class LoadOrCreateTests(unittest.TestCase):
             "original": "Other.",
             "corrected": "Other.",
             "rejected": False,
-            "author": "annotator",
+            "author": _AUTHOR,
             "source": _sentence("book.pdf", "nested/book.pdf", 2, 99),
         }]
 
@@ -410,7 +427,7 @@ class LoadOrCreateTests(unittest.TestCase):
                 "original": "Ana Sözü bir.",
                 "corrected": "Ana Sözü bir.",
                 "rejected": False,
-                "author": "annotator",
+                "author": _AUTHOR,
                 "source": {
                     **_sentence("book.pdf", "book.pdf", 2, 1),
                     "total_sentences": 4,
@@ -421,7 +438,7 @@ class LoadOrCreateTests(unittest.TestCase):
                 "original": "Reddet.",
                 "corrected": None,
                 "rejected": True,
-                "author": "annotator",
+                "author": _AUTHOR,
                 "source": {
                     **_sentence("book.pdf", "book.pdf", 2, 2),
                     "total_sentences": 4,
@@ -432,7 +449,7 @@ class LoadOrCreateTests(unittest.TestCase):
             "original": "Legacy.",
             "corrected": "Legacy words here.",
             "rejected": False,
-            "author": "annotator",
+            "author": _AUTHOR,
             "source": {
                 **_sentence("legacy.pdf", "legacy.pdf", 1, 1),
                 "total_sentences": 1,
@@ -479,7 +496,7 @@ class LoadOrCreateTests(unittest.TestCase):
             bank.replace_for_identity(
                 _sentence("book.pdf", "nested/book.pdf", 2, 1),
                 {"Gagauz-Eli"},
-                "annotator",
+                _AUTHOR,
             )
 
             with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp):
@@ -595,6 +612,24 @@ class LoadOrCreateTests(unittest.TestCase):
         self.assertTrue(loaded._initial_training_started)
         self.assertFalse(loaded.begin_initial_training())
 
+    def test_project_passes_configured_tokenizer_to_ranker(self):
+        tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "Demo"
+            project_dir.mkdir()
+            (project_dir / "import.json").write_text(
+                json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+            )
+
+            with mock.patch.object(project, "RANKER_PROJECTS_DIR", tmp), \
+                    mock.patch.object(project, "RANKER_TOKENIZER", "spm"), \
+                    mock.patch.object(project, "SentenceRanker") as ranker_cls:
+                ranker_cls.return_value = _FakeRanker()
+                project.ProjectRegistry().load_or_create("Demo")
+
+        self.assertEqual(ranker_cls.call_args.kwargs["tokenizer"], "spm")
+
     def test_before_initial_training_scoring_uses_novelty_then_formula(self):
         tasks = [{"data": {"raw_text": "Ana Sözü bir."}}]
 
@@ -624,7 +659,7 @@ class LoadOrCreateTests(unittest.TestCase):
         state = project.ProjectState("Demo")
         state._sentences = [
             {
-                "text": "Import one <candidate>x</candidate>.",
+                "text": "Import one x.",
                 "file_name": "book.pdf",
                 "relative_path": "nested/book.pdf",
                 "page_nr": 2,
@@ -654,7 +689,7 @@ class LoadOrCreateTests(unittest.TestCase):
         ]
         state.tagged_data = [
             {
-                "corrected": "<candidate>Corrected one.</candidate>",
+                "corrected": "Corrected one.",
                 "source": {
                     "file_name": "book.pdf",
                     "relative_path": "nested/book.pdf",
@@ -698,7 +733,6 @@ class LoadOrCreateTests(unittest.TestCase):
             state.tokenizer_texts(),
             [
                 "Corrected one.",
-                "Rejected import two.",
                 "Approved third.",
             ],
         )
@@ -707,6 +741,18 @@ class LoadOrCreateTests(unittest.TestCase):
             ["Corrected one.", "Approved third."],
         )
         self.assertTrue(state.all_import_reviewed())
+
+    def test_tokenizer_corpus_keeps_unreviewed_imports(self):
+        state = project.ProjectState("Demo")
+        state._sentences = [{
+            "text": "Unreviewed import.",
+            "file_name": "book.pdf",
+            "relative_path": "nested/book.pdf",
+            "page_nr": 2,
+            "sentence_index": 1,
+        }]
+
+        self.assertEqual(state.tokenizer_texts(), ["Unreviewed import."])
 
     def test_unmatched_approved_entries_raise_before_training(self):
         state = project.ProjectState("Demo")
@@ -926,7 +972,7 @@ class ValidatedProperNameBankTests(unittest.TestCase):
     def test_replace_loads_exact_case_names_and_delete_removes_identity(self):
         identity = self._identity(1)
         self.bank.replace_for_identity(
-            identity, {"Gagauz-Eli", "Gagauz-Eli", "Ştefan"}, "a",
+            identity, {"Gagauz-Eli", "Gagauz-Eli", "Ştefan"}, _AUTHOR,
         )
 
         self.assertEqual(
@@ -946,10 +992,10 @@ class ValidatedProperNameBankTests(unittest.TestCase):
     def test_reapproval_replaces_only_that_identity(self):
         first = self._identity(1)
         second = self._identity(2)
-        self.bank.replace_for_identity(first, {"Old-Name"}, "a")
-        self.bank.replace_for_identity(second, {"Other-Name"}, "a")
+        self.bank.replace_for_identity(first, {"Old-Name"}, _AUTHOR)
+        self.bank.replace_for_identity(second, {"Other-Name"}, _AUTHOR)
 
-        self.bank.replace_for_identity(first, {"New-Name"}, "b")
+        self.bank.replace_for_identity(first, {"New-Name"}, _AUTHOR)
 
         self.assertEqual(self.bank.names_for_identity(first), ["New-Name"])
         self.assertEqual(self.bank.names_for_identity(second), ["Other-Name"])
@@ -959,7 +1005,7 @@ class ValidatedProperNameBankTests(unittest.TestCase):
 
     def test_restart_reloads_names_from_sqlite(self):
         self.bank.replace_for_identity(
-            self._identity(1), {"Gagauz-Eli"}, "a",
+            self._identity(1), {"Gagauz-Eli"}, _AUTHOR,
         )
 
         restarted = proper_name_bank.ValidatedProperNameBank(self.path)
@@ -1799,7 +1845,12 @@ class WebhookTagTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _post(self, payload):
+    def _post(self, payload, author=True):
+        payload = copy.deepcopy(payload)
+        if author:
+            payload.setdefault("annotation", {}).setdefault(
+                "author", dict(_AUTHOR),
+            )
         with self.app.test_request_context(json=payload):
             return handlers.handle_webhook("Demo")
 
@@ -1836,6 +1887,32 @@ class WebhookTagTests(unittest.TestCase):
             "type": tag_type,
             "candidates": [],
             "source_word": name,
+        }
+
+    def _turkism_payload(self, raw_text="Türkçe cümle.",
+                         data_tags=None, annotation_tags=None):
+        task_data = {
+            "raw_text": raw_text,
+            "file_name": "book.pdf",
+            "relative_path": "nested/book.pdf",
+            "page_nr": 2,
+            "sentence_index": 2,
+            "total_sentences": 4,
+        }
+        if data_tags is not None:
+            task_data["tags"] = data_tags
+        annotation = {
+            "result": [{
+                "from_name": "status",
+                "value": {"choices": ["Turkism"]},
+            }],
+        }
+        if annotation_tags is not None:
+            annotation["tags"] = annotation_tags
+        return {
+            "action": "ANNOTATION_CREATED",
+            "annotation": annotation,
+            "task": {"id": 8, "data": task_data},
         }
 
     def test_approval_converts_edited_auto_tag_before_storage(self):
@@ -1923,7 +2000,7 @@ class WebhookTagTests(unittest.TestCase):
     def test_rejection_and_annotation_delete_remove_validated_names(self):
         identity = _sentence("book.pdf", "nested/book.pdf", 2, 1)
         self.project.validated_proper_names_bank.replace_for_identity(
-            identity, {"Gagauz-Eli"}, "annotator",
+            identity, {"Gagauz-Eli"}, _AUTHOR,
         )
 
         rejection = {
@@ -1954,7 +2031,7 @@ class WebhookTagTests(unittest.TestCase):
         )
 
         self.project.validated_proper_names_bank.replace_for_identity(
-            identity, {"Gagauz-Eli"}, "annotator",
+            identity, {"Gagauz-Eli"}, _AUTHOR,
         )
         self._post({
             "action": "ANNOTATION_DELETED",
@@ -2077,7 +2154,7 @@ class WebhookTagTests(unittest.TestCase):
         self.assertEqual(entry["original"], "Ana Sözü bir.")
         self.assertEqual(entry["corrected"], "Ana Sözü bir.")
         self.assertFalse(entry["rejected"])
-        self.assertEqual(entry["author"], "unknown")
+        self.assertEqual(entry["author"], _AUTHOR)
         self.assertEqual(entry["source"], {
             "file_name": "book.pdf",
             "relative_path": "nested/book.pdf",
@@ -2090,6 +2167,30 @@ class WebhookTagTests(unittest.TestCase):
         self.assertIn("ana", self.project.known_words)
         self.assertEqual(self._stored_entries(), self.project.tagged_data)
         self.assertFalse(self.manual_path.exists())
+
+    def test_annotation_author_is_required_and_persisted(self):
+        payload = self._approval_payload([], "Ana Sözü bir.")
+
+        response = self._post(payload, author=False)
+        self.assertEqual(response[1], 400)
+        self.assertEqual(self._stored_entries(), [])
+
+        self._post(payload)
+        entry = self._stored_entries()[0]
+        self.assertEqual(entry["author"], _AUTHOR)
+
+    def test_annotation_author_requires_both_fields(self):
+        for author in (
+            {"author_id": "user-annotator"},
+            {"author_username": "annotator"},
+            "annotator",
+        ):
+            with self.subTest(author=author):
+                payload = self._approval_payload([], "Ana Sözü bir.")
+                payload["annotation"]["author"] = author
+                response = self._post(payload, author=False)
+                self.assertEqual(response[1], 400)
+                self.assertEqual(self._stored_entries(), [])
 
     def test_curated_entry_falls_back_to_annotation_tags(self):
         tags = [
@@ -2186,6 +2287,127 @@ class WebhookTagTests(unittest.TestCase):
         self.assertNotIn("tags", entry)
         self.assertEqual(self.project.ranker._tagged_texts, [])
         self.assertEqual(self.project.known_words, set())
+
+    def test_turkism_webhook_adds_full_span_tag_when_payload_lacks_one(self):
+        raw_text = "Türkçe cümle."
+
+        self._post(self._turkism_payload(raw_text=raw_text))
+
+        self.assertEqual(len(self.project.tagged_data), 1)
+        entry = self.project.tagged_data[0]
+        self.assertEqual(entry["original"], raw_text)
+        self.assertIsNone(entry["corrected"])
+        self.assertTrue(entry["rejected"])
+        self.assertEqual(entry["tags"], [{
+            "left_pos": 0,
+            "right_pos": len(raw_text),
+            "type": "turkism",
+            "source_word": raw_text,
+        }])
+        self.assertEqual(self._stored_entries()[-1]["tags"], entry["tags"])
+        self.assertEqual(self.project.ranker._tagged_texts, [])
+        self.assertEqual(self.project.known_words, set())
+
+    def test_turkism_webhook_prefers_payload_tags(self):
+        raw_text = "Türkçe cümle."
+        annotation_tag = {
+            "left_pos": 0,
+            "right_pos": len(raw_text),
+            "type": "turkism",
+            "source_word": raw_text,
+        }
+
+        self._post(self._turkism_payload(
+            raw_text=raw_text,
+            data_tags=[],
+            annotation_tags=[annotation_tag],
+        ))
+
+        self.assertEqual(self.project.tagged_data[0]["tags"], [annotation_tag])
+
+    def test_turkism_texts_are_deduplicated(self):
+        state = project.ProjectState("Demo")
+        state._sentences = [
+            {
+                "text": "Gagauz sentence.",
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 2,
+                "sentence_index": 1,
+            },
+            {
+                "text": "Türkçe cümle.",
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 2,
+                "sentence_index": 2,
+            },
+            {
+                "text": "Another import.",
+                "file_name": "book.pdf",
+                "relative_path": "nested/book.pdf",
+                "page_nr": 2,
+                "sentence_index": 3,
+            },
+        ]
+        turkism_tag = {
+            "left_pos": 0,
+            "right_pos": 12,
+            "type": "turkism",
+            "source_word": "Türkçe cümle.",
+        }
+        state.tagged_data = [
+            {
+                "original": "Gagauz sentence.",
+                "corrected": "Gagauz sentence.",
+                "rejected": False,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 1,
+                },
+            },
+            {
+                "original": "Türkçe cümle.",
+                "corrected": None,
+                "rejected": True,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 2,
+                },
+                "tags": [turkism_tag],
+            },
+            {
+                "original": "Türkçe cümle.",
+                "corrected": None,
+                "rejected": True,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 2,
+                },
+                "tags": [turkism_tag],
+            },
+            {
+                "original": "Ordinary reject.",
+                "corrected": None,
+                "rejected": True,
+                "source": {
+                    "file_name": "book.pdf",
+                    "relative_path": "nested/book.pdf",
+                    "page_nr": 2,
+                    "sentence_index": 3,
+                },
+            },
+        ]
+
+        self.assertEqual(state.turkism_texts(), ["Türkçe cümle."])
+        self.assertEqual(state.approved_texts(), ["Gagauz sentence."])
+        self.assertEqual(state.tokenizer_texts(), ["Gagauz sentence."])
 
     def test_start_training_uses_phase_corpora_and_marks_dataset_trained(self):
         self.project._tokenizer_texts = ["Import one."]
@@ -2412,11 +2634,12 @@ class PredictPerplexityLoggingTests(unittest.TestCase):
         self.assertEqual(response["results"][0]["score"], 0.5)
         logged = [call.args for call in log.call_args_list]
         self.assertTrue(any(
-            args[0] == "[%s] predict sentence: %s"
+            args[0] == "[%s] predict sentence: %s score: %s"
             and args[2] == raw_text[:20]
+            and args[3] == 0.5
             for args in logged
         ))
-        self.assertTrue(any("predict score" in args[0] for args in logged))
+        self.assertFalse(any("predict score" in args[0] for args in logged))
         self.assertTrue(any("word perplexity" in args[0] for args in logged))
         self.assertTrue(any(
             args[0] == "[%s] word perplexity: %s"
@@ -2497,7 +2720,7 @@ def _manual_entry(corrected="Ana Sözü bir.", rejected=False,
         "original": "Ana Sözü bir.",
         "corrected": corrected,
         "rejected": rejected,
-        "author": "annotator",
+        "author": _AUTHOR,
         "source": {
             "file_name": file_name,
             "relative_path": relative_path,
@@ -2507,6 +2730,28 @@ def _manual_entry(corrected="Ana Sözü bir.", rejected=False,
         },
         "tags": [],
     }
+
+
+def _tagged_entry(corrected, tags, rejected=False, sentence_index=1):
+    entry = _manual_entry(
+        corrected=corrected,
+        rejected=rejected,
+        sentence_index=sentence_index,
+    )
+    entry["tags"] = tags
+    return entry
+
+
+def _span_tag(corrected, tag_type, source_word, **extra):
+    tag = {
+        "left_pos": 0,
+        "right_pos": len(corrected),
+        "type": tag_type,
+        "candidates": [],
+        "source_word": source_word,
+    }
+    tag.update(extra)
+    return tag
 
 
 class _FakeTimer:
@@ -2677,6 +2922,41 @@ class ManualCorpusStoreTests(unittest.TestCase):
 
         store.upsert(_manual_entry(corrected=None, rejected=True))
         self.assertEqual(self.project.approved_forms, {})
+
+    def test_turkism_one_identity_keeps_other_approved_words_and_forms(self):
+        store = self._store()
+        first = _tagged_entry(
+            "Gagauz-Eli",
+            [_span_tag("Gagauz-Eli", "proper-term-validated", "Gagauz-Eli")],
+            sentence_index=1,
+        )
+        second = _tagged_entry(
+            "Ana-Sözü",
+            [_span_tag("Ana-Sözü", "proper-term-validated", "Ana-Sözü")],
+            sentence_index=2,
+        )
+        turkism = _manual_entry(
+            corrected=None, rejected=True, sentence_index=2,
+        )
+        turkism["original"] = "Ana-Sözü"
+        turkism["tags"] = [{
+            "left_pos": 0,
+            "right_pos": len("Ana-Sözü"),
+            "type": "turkism",
+            "source_word": "Ana-Sözü",
+        }]
+
+        store.upsert(first)
+        store.upsert(second)
+        store.upsert(turkism)
+
+        self.assertIn("gagauz-eli", self.project.known_words)
+        self.assertNotIn("ana-sözü", self.project.known_words)
+        self.assertEqual(
+            self.project.approved_forms,
+            {"gagauz-eli": {"Gagauz-Eli"}},
+        )
+        self.assertEqual(self.project.ranker._tagged_texts, ["Gagauz-Eli"])
 
     def test_rebuild_approved_forms_uses_span_when_source_word_missing(self):
         store = self._store()
@@ -2852,7 +3132,7 @@ class ManualCorpusStoreTests(unittest.TestCase):
                 "original": "Missing coordinates.",
                 "corrected": "Missing coordinates.",
                 "rejected": False,
-                "author": "annotator",
+                "author": _AUTHOR,
                 "source": {"file_name": "book.pdf"},
             })
 
@@ -2997,6 +3277,7 @@ class ManualCorpusSQLiteTests(unittest.TestCase):
         for column in (
             "file_name", "relative_path", "page_nr", "sentence_index",
             "total_sentences", "tags", "created_at", "updated_at",
+            "author_id", "author_username",
         ):
             self.assertIn(column, columns)
 
@@ -3111,6 +3392,149 @@ class ManualCorpusSQLiteTests(unittest.TestCase):
         self.assertEqual(Path(path).read_text(encoding="utf-8"), "")
 
 
+class ExportBankTests(unittest.TestCase):
+    def test_false_romanianisms_use_approved_corrected_span_only(self):
+        corrected = "sţenariada"
+        approved = _tagged_entry(
+            corrected,
+            [_span_tag(corrected, "romanism", "sțenariada")],
+            sentence_index=1,
+        )
+        rejected = _tagged_entry(
+            corrected,
+            [_span_tag(corrected, "romanism", "sțenariada")],
+            rejected=True,
+            sentence_index=2,
+        )
+        unchanged = _tagged_entry(
+            "sțenariada",
+            [_span_tag("sțenariada", "romanism", "sțenariada")],
+            sentence_index=3,
+        )
+        missing_source = _tagged_entry(
+            "altă-formă",
+            [{
+                "left_pos": 0,
+                "right_pos": len("altă-formă"),
+                "type": "romanism",
+                "candidates": [],
+            }],
+            sentence_index=4,
+        )
+
+        self.assertEqual(
+            manual_corpus.build_known_false_romanianisms([
+                approved, rejected, unchanged, missing_source,
+            ]),
+            ["sţenariada"],
+        )
+
+    def test_hyphenated_bank_includes_only_allowlisted_types(self):
+        allowed = [
+            "hyphenised",
+            "hyphenated-multi-variant",
+            "hyphenised-reduplication",
+            "hyphenised-auto-ranker",
+            "proper-name",
+            "proper-term",
+            "proper-name-validated",
+            "proper-term-validated",
+        ]
+        entries = []
+        for index, tag_type in enumerate(allowed):
+            corrected = f"term{index}-form"
+            entries.append(_tagged_entry(
+                corrected,
+                [_span_tag(corrected, tag_type, corrected)],
+                sentence_index=index + 1,
+            ))
+
+        excluded = [
+            ("url-term", "url"),
+            ("email-term", "email"),
+            ("phone-term", "phone"),
+            ("plainterm", "hyphenised"),
+        ]
+        for index, (corrected, tag_type) in enumerate(excluded):
+            entries.append(_tagged_entry(
+                corrected,
+                [_span_tag(corrected, tag_type, corrected)],
+                sentence_index=len(allowed) + index + 1,
+            ))
+
+        self.assertEqual(
+            manual_corpus.build_known_hyphenated_words(entries),
+            [f"term{index}-form" for index in range(len(allowed))],
+        )
+
+    def test_hyphenated_bank_dedupes_casefold_and_preserves_first(self):
+        first = _tagged_entry(
+            "Ana-Sözü",
+            [_span_tag("Ana-Sözü", "proper-term", "Ana-Sözü")],
+            sentence_index=1,
+        )
+        duplicate = _tagged_entry(
+            "ana-sözü",
+            [_span_tag("ana-sözü", "hyphenised", "ana-sözü")],
+            sentence_index=2,
+        )
+        later = _tagged_entry(
+            "Zeta-Form",
+            [_span_tag("Zeta-Form", "hyphenised", "Zeta-Form")],
+            sentence_index=3,
+        )
+
+        self.assertEqual(
+            manual_corpus.build_known_hyphenated_words([
+                later, first, duplicate,
+            ]),
+            ["Ana-Sözü", "Zeta-Form"],
+        )
+
+    def test_bank_extraction_skips_empty_and_invalid_spans(self):
+        entries = [
+            _tagged_entry("No tags", None, sentence_index=1),
+            _tagged_entry("No tags", [], sentence_index=2),
+            _tagged_entry(
+                "Bad span",
+                [{
+                    "left_pos": -1,
+                    "right_pos": 3,
+                    "type": "hyphenised",
+                    "source_word": "x-y",
+                }],
+                sentence_index=3,
+            ),
+            _tagged_entry(
+                "Bad span",
+                [{
+                    "left_pos": 0,
+                    "right_pos": 999,
+                    "type": "romanism",
+                    "source_word": "x-y",
+                }],
+                sentence_index=4,
+            ),
+            _tagged_entry(
+                "Bad span",
+                [{
+                    "left_pos": 0,
+                    "right_pos": 3,
+                    "type": "romanism",
+                    "source_word": "",
+                }],
+                sentence_index=5,
+            ),
+        ]
+
+        self.assertEqual(
+            manual_corpus.build_known_hyphenated_words(entries), [],
+        )
+        self.assertEqual(
+            manual_corpus.build_known_false_romanianisms(entries), [],
+        )
+
+
 class _LookupRegistry:
     def __init__(self, project):
         self.project = project
@@ -3135,29 +3559,65 @@ class ExportEndpointTests(unittest.TestCase):
         self.addCleanup(self.project.manual_corpus.close)
         self.registry = _LookupRegistry(self.project)
 
-    def test_export_returns_raw_jsonl_with_metadata_headers(self):
-        self.project.manual_corpus.upsert(_manual_entry(corrected="Export me."))
+    def test_export_returns_zip_bundle_with_metadata_headers(self):
+        corrected = "sţenariada Ana-Sözü"
+        start = corrected.index("Ana-Sözü")
+        approved = _tagged_entry(
+            corrected,
+            [
+                _span_tag(
+                    "sţenariada", "romanism", "sțenariada",
+                ),
+                {
+                    "left_pos": start,
+                    "right_pos": start + len("Ana-Sözü"),
+                    "type": "proper-term",
+                    "candidates": [],
+                    "source_word": "Ana-Sözü",
+                },
+            ],
+            sentence_index=1,
+        )
+        rejected = _manual_entry(
+            corrected="Respins-ţ", rejected=True, sentence_index=2,
+        )
+        self.project.manual_corpus.upsert(approved)
+        self.project.manual_corpus.upsert(rejected)
 
         with mock.patch.object(handlers, "project_registry", self.registry):
             response = handlers.handle_export(1)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            response.content_type, "application/x-ndjson; charset=utf-8",
-        )
+        self.assertEqual(response.content_type, "application/zip")
         self.assertEqual(
             response.headers["Content-Disposition"],
-            'attachment; filename="manual_tagged_corpus.jsonl"',
+            'attachment; filename="manual_corpus_export.zip"',
         )
-        self.assertEqual(response.headers["X-Export-Count"], "1")
+        self.assertEqual(response.headers["X-Export-Count"], "2")
+
+        with zipfile.ZipFile(io.BytesIO(response.get_data())) as bundle:
+            self.assertEqual(
+                set(bundle.namelist()),
+                {
+                    "manual_tagged_corpus.jsonl",
+                    "known_hyphenated_words.txt",
+                    "known_false_romanianisms.txt",
+                },
+            )
+            jsonl_payload = bundle.read("manual_tagged_corpus.jsonl")
+            hyphenated = bundle.read("known_hyphenated_words.txt")
+            false_romanianisms = bundle.read(
+                "known_false_romanianisms.txt"
+            )
+
         exported_path = self.project.manual_corpus.export_path
+        self.assertEqual(jsonl_payload, exported_path.read_bytes())
         self.assertEqual(
-            response.get_data(), exported_path.read_bytes(),
+            [json.loads(line) for line in jsonl_payload.decode().splitlines()],
+            [approved, rejected],
         )
-        self.assertEqual(
-            [json.loads(line) for line in response.get_data(as_text=True).splitlines()],
-            [_manual_entry(corrected="Export me.")],
-        )
+        self.assertEqual(hyphenated.decode(), "Ana-Sözü\n")
+        self.assertEqual(false_romanianisms.decode(), "sţenariada\n")
 
     def test_unknown_project_id_returns_404(self):
         with mock.patch.object(handlers, "project_registry", self.registry):
@@ -3231,9 +3691,10 @@ class RetrainMarkerTests(unittest.TestCase):
 
 
 class _PersistedModelTrainer:
-    def __init__(self, morfessor=None, klm=None, error=None):
+    def __init__(self, morfessor=None, klm=None, sp=None, error=None):
         self.morfessor = morfessor
         self.klm = klm
+        self.sp = sp
         self.error = error
 
     def load_morfessor(self, path):
@@ -3246,12 +3707,30 @@ class _PersistedModelTrainer:
             raise self.error
         return self.klm
 
+    def load_spm(self, path):
+        if self.error:
+            raise self.error
+        return self.sp
+
 
 class PersistedModelLoadTests(unittest.TestCase):
     def _make_model_files(self, tmp):
         models_dir = os.path.join(tmp, "models")
         os.makedirs(models_dir)
         for name in ("morfessor.pickle", "klm_morph.bin"):
+            with open(os.path.join(models_dir, name), "wb") as handle:
+                handle.write(b"model")
+        with open(
+            os.path.join(models_dir, TOKENIZATION_VERSION_FILE),
+            "w", encoding="utf-8",
+        ) as handle:
+            handle.write(TOKENIZATION_VERSION + "\n")
+        return models_dir
+
+    def _make_spm_model_files(self, tmp):
+        models_dir = os.path.join(tmp, "models")
+        os.makedirs(models_dir)
+        for name in ("sp.model", "klm.bin"):
             with open(os.path.join(models_dir, name), "wb") as handle:
                 handle.write(b"model")
         with open(
@@ -3278,6 +3757,34 @@ class PersistedModelLoadTests(unittest.TestCase):
         self.assertEqual(details["mode"], "morfessor+kenlm")
         self.assertEqual(details["sentence_perplexity"], 10.0)
 
+    def test_loads_persisted_spm_pair_and_scores_with_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = self._make_spm_model_files(tmp)
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="spm")
+            trainer = _PersistedModelTrainer(
+                sp=_FakeSp(),
+                klm=_FakeKlm({"Approved": 10.0}),
+            )
+            ranker._trainer = trainer
+
+            loaded = ranker.load_persisted_models()
+            details = ranker.score_sentence_details("Approved.", set())
+
+        self.assertTrue(loaded)
+        self.assertEqual(details["mode"], "spm+kenlm")
+        self.assertEqual(details["sentence_perplexity"], 10.0)
+
+    def test_spm_missing_kenlm_keeps_novelty_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = self._make_spm_model_files(tmp)
+            os.remove(os.path.join(models_dir, "klm.bin"))
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="spm")
+
+            self.assertFalse(ranker.load_persisted_models())
+            details = ranker.score_sentence_details("Approved.", set())
+
+        self.assertEqual(details["mode"], "novelty_fallback")
+
     def test_rejects_persisted_pair_without_matching_tokenization_version(self):
         for marker in (None, "1"):
             with self.subTest(marker=marker):
@@ -3296,6 +3803,42 @@ class PersistedModelLoadTests(unittest.TestCase):
                     )
 
                     self.assertFalse(ranker.load_persisted_models())
+
+    def test_load_recovers_interrupted_directory_publish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = os.path.join(tmp, "models")
+            backup_dir = os.path.join(tmp, ".models-backup-crashed")
+            staging_dir = os.path.join(tmp, ".models-staging-crashed")
+            for directory, payload in (
+                (backup_dir, "old"),
+                (staging_dir, "new"),
+            ):
+                os.makedirs(directory)
+                for name in ("morfessor.pickle", "klm_morph.bin"):
+                    with open(os.path.join(directory, name), "w") as handle:
+                        handle.write(payload)
+                with open(
+                    os.path.join(directory, TOKENIZATION_VERSION_FILE),
+                    "w", encoding="utf-8",
+                ) as handle:
+                    handle.write(TOKENIZATION_VERSION + "\n")
+
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
+            ranker._trainer = _PersistedModelTrainer(
+                morfessor=_FakeMorfessor(),
+                klm=_FakeKlm({"Approved <w>": 10.0}),
+            )
+
+            loaded = ranker.load_persisted_models()
+            with open(os.path.join(models_dir, "morfessor.pickle")) as handle:
+                packed = handle.read()
+            leftovers = [
+                name for name in os.listdir(tmp) if name.startswith(".models-")
+            ]
+
+        self.assertTrue(loaded)
+        self.assertEqual(packed, "new")
+        self.assertEqual(leftovers, [])
 
     def test_missing_or_failed_load_keeps_fallback_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3341,6 +3884,8 @@ class StagedTrainingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             models_dir = os.path.join(tmp, "models")
             os.makedirs(models_dir)
+            with open(os.path.join(models_dir, "old-only.txt"), "w") as handle:
+                handle.write("old")
             ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
             old_morfessor = object()
             old_klm = object()
@@ -3358,10 +3903,18 @@ class StagedTrainingTests(unittest.TestCase):
             marker_exists = os.path.exists(
                 os.path.join(models_dir, TOKENIZATION_VERSION_FILE)
             )
+            old_only_exists = os.path.exists(
+                os.path.join(models_dir, "old-only.txt")
+            )
+            leftovers = [
+                name for name in os.listdir(tmp) if name.startswith(".models-")
+            ]
 
         self.assertEqual(packed, "new-morfessor")
         self.assertEqual(lm, "new-klm")
         self.assertTrue(marker_exists)
+        self.assertFalse(old_only_exists)
+        self.assertEqual(leftovers, [])
         self.assertIsNot(state["morfessor"], old_morfessor)
         self.assertIsNot(state["klm_morph"], old_klm)
         self.assertTrue(state["use_perplexity"])
@@ -3424,6 +3977,58 @@ class StagedTrainingTests(unittest.TestCase):
         self.assertEqual(packed, "old-morfessor")
         self.assertEqual(lm, "old-klm")
 
+    def test_failed_directory_publish_restores_old_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = os.path.join(tmp, "models")
+            os.makedirs(models_dir)
+            for name, payload in (
+                ("morfessor.pickle", "old-morfessor"),
+                ("klm_morph.bin", "old-klm"),
+            ):
+                with open(os.path.join(models_dir, name), "w") as handle:
+                    handle.write(payload)
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
+            old_morfessor = object()
+            old_klm = object()
+            ranker._morfessor = old_morfessor
+            ranker._klm_morph = old_klm
+            ranker._use_perplexity = True
+            ranker._trainer_factory = lambda staging: _StagingTrainer(staging)
+
+            original_replace = os.replace
+
+            def fail_staging_replace(source, destination):
+                if (
+                    os.path.basename(source).startswith(".models-staging-")
+                    and os.path.abspath(destination) == os.path.abspath(models_dir)
+                ):
+                    raise OSError("publish failed")
+                return original_replace(source, destination)
+
+            with mock.patch.object(
+                sentence_ranker_module.os,
+                "replace",
+                side_effect=fail_staging_replace,
+            ):
+                with self.assertRaises(OSError):
+                    ranker._train_bootstrap(["Import."], ["Approved."])
+
+            state = ranker.get_scoring_state()
+            with open(os.path.join(models_dir, "morfessor.pickle")) as handle:
+                packed = handle.read()
+            with open(os.path.join(models_dir, "klm_morph.bin")) as handle:
+                lm = handle.read()
+            leftovers = [
+                name for name in os.listdir(tmp) if name.startswith(".models-")
+            ]
+
+        self.assertIs(state["morfessor"], old_morfessor)
+        self.assertIs(state["klm_morph"], old_klm)
+        self.assertTrue(state["use_perplexity"])
+        self.assertEqual(packed, "old-morfessor")
+        self.assertEqual(lm, "old-klm")
+        self.assertEqual(leftovers, [])
+
 
 class PhaseAwareTrainingTests(unittest.TestCase):
     def setUp(self):
@@ -3470,6 +4075,7 @@ class PhaseAwareTrainingTests(unittest.TestCase):
         self.assertEqual(self.project.ranker.trained_phase, "bootstrap")
         self.assertEqual(self.project.model_phase, "bootstrap")
 
+        self.project._tokenizer_texts = ["Approved one."]
         self.project._all_import_reviewed = True
         background.train_project_models(self.project)
 
@@ -3480,25 +4086,36 @@ class PhaseAwareTrainingTests(unittest.TestCase):
         self.assertEqual(self.project.ranker.trained_phase, "approved_only")
         self.assertEqual(self.project.model_phase, "approved_only")
 
-    def test_approved_only_corrections_stay_on_approved_corpus(self):
+    def test_approved_only_uses_tokenizer_corpus_and_approved_lm(self):
         self.project.config["model_phase"] = "approved_only"
-        self.project._tokenizer_texts = ["Import must not be used."]
+        self.project._tokenizer_texts = ["Full tokenizer corpus."]
         self.project._approved_texts = ["Approved corrected."]
 
         background.train_project_models(self.project)
 
-        self.assertEqual(self.project.ranker.trained_texts, ["Approved corrected."])
+        self.assertEqual(
+            self.project.ranker.trained_texts, ["Full tokenizer corpus."],
+        )
+        self.assertEqual(
+            self.project.ranker.trained_approved, ["Approved corrected."],
+        )
         self.assertEqual(self.project.ranker.trained_phase, "approved_only")
         self.assertEqual(self.project.model_phase, "approved_only")
 
-    def test_empty_approved_keeps_last_trained_pair(self):
+    def test_empty_approved_retrains_tokenizer_without_lm(self):
         self.project.config["model_phase"] = "approved_only"
+        self.project._tokenizer_texts = ["Remaining import."]
         self.project._approved_texts = []
         self.project.ranker._has_trained_pair = True
 
         background.train_project_models(self.project)
 
-        self.assertEqual(self.project.ranker.train_count, 0)
+        self.assertEqual(self.project.ranker.train_count, 1)
+        self.assertEqual(
+            self.project.ranker.trained_texts, ["Remaining import."],
+        )
+        self.assertEqual(self.project.ranker.trained_approved, [])
+        self.assertEqual(self.project.ranker.trained_phase, "approved_only")
         self.assertEqual(self.project.model_phase, "approved_only")
 
     def test_empty_approved_without_pair_builds_import_only_morfessor(self):
@@ -3512,6 +4129,26 @@ class PhaseAwareTrainingTests(unittest.TestCase):
         self.assertEqual(self.project.ranker.trained_texts, ["Import only."])
         self.assertEqual(self.project.ranker.trained_approved, [])
         self.assertEqual(self.project.ranker.trained_phase, "bootstrap")
+
+    def test_empty_approved_and_tokenizer_clears_models(self):
+        self.project._tokenizer_texts = []
+        self.project._approved_texts = []
+
+        background.train_project_models(self.project)
+
+        self.assertEqual(self.project.ranker.train_count, 0)
+        self.assertEqual(self.project.ranker.clear_count, 1)
+
+    def test_approved_only_empty_corpora_clears_models(self):
+        self.project.config["model_phase"] = "approved_only"
+        self.project._tokenizer_texts = []
+        self.project._approved_texts = []
+
+        background.train_project_models(self.project)
+
+        self.assertEqual(self.project.ranker.train_count, 0)
+        self.assertEqual(self.project.ranker.clear_count, 1)
+        self.assertEqual(self.project.model_phase, "approved_only")
 
     def test_unmatched_approved_aborts_rebuild_before_training(self):
         state = project.ProjectState("Demo")
@@ -3541,9 +4178,9 @@ class _RecordingTrainer:
     def __init__(self):
         self.calls = []
         self.morfessor = _FakeMorfessor()
-        self.sp = types.SimpleNamespace(name="sp-model")
+        self.sp = _FakeSp()
         self.klm_morph = _FakeKlm({"Approved <w>": 10.0})
-        self.klm_sp = _FakeKlm({"Approved.": 100.0})
+        self.klm_sp = _FakeKlm({"Approved": 100.0})
 
     def train_morfessor_from_texts(self, texts):
         self.calls.append(("morfessor", list(texts)))
@@ -3584,28 +4221,108 @@ class SentenceRankerPhaseTrainingTests(unittest.TestCase):
         self.assertIs(ranker._klm_morph, trainer.klm_morph)
         self.assertTrue(ranker._use_perplexity)
 
-    def test_final_training_builds_morfessor_and_spm_but_scores_with_morfessor(self):
+    def test_final_morph_training_builds_only_morfessor_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             ranker = SentenceRanker(models_dir=tmp, tokenizer="morph")
             trainer = _RecordingTrainer()
             ranker._trainer_factory = lambda _models_dir: trainer
 
-            ranker._train_approved_only(["Approved."])
+            ranker._train_approved_only(
+                ["Import plus approved.", "Approved."], ["Approved."],
+            )
 
         self.assertEqual(
             trainer.calls,
             [
-                ("morfessor", ["Approved."]),
-                ("spm", ["Approved."]),
+                ("morfessor", ["Import plus approved.", "Approved."]),
                 ("morfessor_lm", ["Approved."]),
-                ("spm_lm", ["Approved."]),
             ],
         )
         self.assertEqual(ranker._tokenizer, "morph")
-        self.assertIs(ranker._sp, trainer.sp)
-        self.assertIs(ranker._klm, trainer.klm_sp)
+        self.assertIs(ranker._morfessor, trainer.morfessor)
+        self.assertIs(ranker._klm_morph, trainer.klm_morph)
+        self.assertIsNone(ranker._sp)
+        self.assertIsNone(ranker._klm)
         expected = (0.7 * math.log(10.0) + 0.3 * 1) / 100.0
         self.assertAlmostEqual(ranker.score_sentence("Approved.", set()), expected)
+
+    def test_bootstrap_spm_trains_only_spm_and_approved_spm_lm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=tmp, tokenizer="spm")
+            trainer = _RecordingTrainer()
+            ranker._trainer_factory = lambda _models_dir: trainer
+
+            ranker._train_bootstrap(
+                ["Import one.", "Approved one."], ["Approved."],
+            )
+
+        self.assertEqual(
+            trainer.calls,
+            [
+                ("spm", ["Import one.", "Approved one."]),
+                ("spm_lm", ["Approved."]),
+            ],
+        )
+        self.assertIs(ranker._sp, trainer.sp)
+        self.assertIs(ranker._klm, trainer.klm_sp)
+        self.assertIsNone(ranker._morfessor)
+        self.assertIsNone(ranker._klm_morph)
+        self.assertTrue(ranker._use_perplexity)
+        expected = (0.7 * math.log(100.0) + 0.3 * 1) / 100.0
+        self.assertAlmostEqual(ranker.score_sentence("Approved.", set()), expected)
+
+    def test_final_spm_training_builds_only_spm_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ranker = SentenceRanker(models_dir=tmp, tokenizer="spm")
+            trainer = _RecordingTrainer()
+            ranker._trainer_factory = lambda _models_dir: trainer
+
+            ranker._train_approved_only(
+                ["Import plus approved.", "Approved."], ["Approved."],
+            )
+
+        self.assertEqual(
+            trainer.calls,
+            [
+                ("spm", ["Import plus approved.", "Approved."]),
+                ("spm_lm", ["Approved."]),
+            ],
+        )
+        self.assertIs(ranker._sp, trainer.sp)
+        self.assertIs(ranker._klm, trainer.klm_sp)
+        self.assertIsNone(ranker._morfessor)
+        self.assertIsNone(ranker._klm_morph)
+        expected = (0.7 * math.log(100.0) + 0.3 * 1) / 100.0
+        self.assertAlmostEqual(ranker.score_sentence("Approved.", set()), expected)
+
+    def test_empty_tokenizer_clears_models_without_training(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = os.path.join(tmp, "models")
+            os.makedirs(models_dir)
+            with open(os.path.join(models_dir, "morfessor.pickle"), "w") as handle:
+                handle.write("old-tokenizer")
+            with open(os.path.join(models_dir, "klm_morph.bin"), "w") as handle:
+                handle.write("old-lm")
+
+            ranker = SentenceRanker(models_dir=models_dir, tokenizer="morph")
+            trainer = _RecordingTrainer()
+            ranker._trainer_factory = lambda _models_dir: trainer
+            ranker._morfessor = trainer.morfessor
+            ranker._klm_morph = trainer.klm_morph
+            ranker._use_perplexity = True
+
+            ranker._train_approved_only([], [])
+
+            self.assertEqual(trainer.calls, [])
+            self.assertIsNone(ranker._morfessor)
+            self.assertIsNone(ranker._klm_morph)
+            self.assertFalse(ranker._use_perplexity)
+            self.assertFalse(os.path.exists(
+                os.path.join(models_dir, "morfessor.pickle")
+            ))
+            self.assertFalse(os.path.exists(
+                os.path.join(models_dir, "klm_morph.bin")
+            ))
 
     def test_empty_approved_bootstrap_uses_novelty_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3661,6 +4378,31 @@ class ManualCorpusConfigTests(unittest.TestCase):
                 with mock.patch.dict(os.environ, {"MODE": raw}, clear=True):
                     with self.assertRaises(ValueError):
                         ranker_config._parse_bool_env("MODE", False)
+
+    def test_choice_env_parser_accepts_default_and_case_insensitive_values(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                ranker_config._parse_choice_env(
+                    "TOKENIZER", "morph", {"morph", "spm"},
+                ),
+                "morph",
+            )
+        with mock.patch.dict(os.environ, {"TOKENIZER": " SPM "}, clear=True):
+            self.assertEqual(
+                ranker_config._parse_choice_env(
+                    "TOKENIZER", "morph", {"morph", "spm"},
+                ),
+                "spm",
+            )
+
+    def test_choice_env_parser_rejects_invalid_values(self):
+        for raw in ("", "bert", "morph spm"):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"TOKENIZER": raw}, clear=True):
+                    with self.assertRaises(ValueError):
+                        ranker_config._parse_choice_env(
+                            "TOKENIZER", "morph", {"morph", "spm"},
+                        )
 
     def test_positive_int_env_parser_rejects_invalid_values(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -4030,6 +4772,7 @@ class AsyncWebhookTests(unittest.TestCase):
         return {
             "action": "ANNOTATION_CREATED",
             "annotation": {
+                "author": dict(_AUTHOR),
                 "result": [
                     {
                         "from_name": "curated",

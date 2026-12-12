@@ -8,7 +8,7 @@ import threading
 import zipfile
 from pathlib import Path
 
-from tagger_files.utils import extract_words, strip_tags
+from ranker_server_files.nlp.utils import extract_words
 
 from ranker_server_files.manual_corpus_sqlite import ManualCorpusRepository
 from ranker_server_files.tag_candidates import AUTO_RANKER_TAG_TYPES, deromanise
@@ -455,7 +455,7 @@ def rebuild_manual_caches(project):
             continue
         corrected = entry["corrected"]
         known_words.update(extract_words(corrected))
-        tagged_texts.append(strip_tags(corrected))
+        tagged_texts.append(corrected)
 
     approved_forms = _approved_form_caches(project.tagged_data)
 

@@ -3,8 +3,7 @@ import logging
 import os
 import threading
 
-from tagger_files.sentence_ranker import SentenceRanker
-from tagger_files.utils import strip_tags
+from ranker_server_files.nlp.sentence_ranker import SentenceRanker
 
 from ranker_server_files.config import (
     DEFAULT_BATCH_SIZE,
@@ -209,7 +208,7 @@ class ProjectState:
         for entry in self.tagged_data:
             if not is_approved_entry(entry):
                 continue
-            clean = strip_tags(entry["corrected"])
+            clean = entry["corrected"]
             if clean.strip():
                 texts.append(clean)
         return texts
@@ -247,7 +246,7 @@ class ProjectState:
                 continue
             reviewed_keys.add(key)
             if is_approved_entry(entry):
-                approved_by_key[key] = strip_tags(entry["corrected"])
+                approved_by_key[key] = entry["corrected"]
 
         texts = []
         override_count = 0
@@ -261,7 +260,7 @@ class ProjectState:
                 excluded_count += 1
                 continue
             else:
-                clean = strip_tags(sentence.get("text", ""))
+                clean = sentence.get("text", "")
             if clean.strip():
                 texts.append(clean)
 

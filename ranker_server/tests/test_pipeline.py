@@ -10,14 +10,17 @@ from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ETL_ROOT = REPO_ROOT.parent / 'initial_etl_raw_corpus'
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(ETL_ROOT) not in sys.path:
+    sys.path.insert(0, str(ETL_ROOT))
 
-import dehyphenise_v2
-import deromanise_v2
-import extract_text_v2
-import labelstudio_export_v2
-import mark_files_v2
+import dehyphenise
+import deromanise
+import extract_text
+import labelstudio_export
+import mark_files
 
 
 class FakePage:
@@ -68,24 +71,24 @@ class PipelineSmokeTest(unittest.TestCase):
             (pdf_dir / 'book.pdf').write_bytes(b'dummy')
 
             registry_path = root / 'registry.json'
-            raw_path = root / 'raw_corpus_v2.json'
-            dehyphenised_path = root / 'dehyphenised_corpus_v2.json'
-            failed_path = root / 'dehyphenised_failed_v2.json'
-            deromanised_path = root / 'deromanised_corpus_v2.json'
-            tasks_path = root / 'labelstudio_import_v2.json'
+            raw_path = root / 'raw_corpus.json'
+            dehyphenised_path = root / 'dehyphenised_corpus.json'
+            failed_path = root / 'dehyphenised_failed.json'
+            deromanised_path = root / 'deromanised_corpus.json'
+            tasks_path = root / 'labelstudio_import.json'
 
             client = make_fake_client(pages)
 
             argv = [
-                'mark_files_v2.py',
+                'mark_files.py',
                 '-d', str(pdf_dir),
                 '-r', str(registry_path),
                 '-t', '0',
                 '-s', str(root / 'missing_skip.json'),
             ]
-            with mock.patch.object(mark_files_v2, 'pyMupdfClient', client):
+            with mock.patch.object(mark_files, 'pyMupdfClient', client):
                 with mock.patch.object(sys, 'argv', argv):
-                    mark_files_v2.main()
+                    mark_files.main()
 
             allowed_chars = set(
                 string.ascii_letters
@@ -95,30 +98,30 @@ class PipelineSmokeTest(unittest.TestCase):
                 + 'șțȘȚ'
             )
             with mock.patch.object(
-                extract_text_v2, 'load_all_configs', lambda: None
+                extract_text, 'load_all_configs', lambda: None
             ):
                 with mock.patch.object(
-                    extract_text_v2, 'pyMupdfClient', client
+                    extract_text, 'pyMupdfClient', client
                 ):
                     with mock.patch.object(
-                        extract_text_v2, '_allowed_chars', allowed_chars
+                        extract_text, '_allowed_chars', allowed_chars
                     ):
                         with mock.patch.object(
-                            extract_text_v2, '_allowed_patterns', []
+                            extract_text, '_allowed_patterns', []
                         ):
                             with mock.patch.object(
-                                extract_text_v2,
+                                extract_text,
                                 '_not_allowed_patterns', [],
                             ):
                                 with mock.patch.object(
-                                    extract_text_v2,
+                                    extract_text,
                                     '_transformations', [],
                                 ):
                                     with mock.patch.object(
-                                        extract_text_v2,
+                                        extract_text,
                                         '_illegal_chars', {},
                                     ):
-                                        extract_text_v2.extract(
+                                        extract_text.extract(
                                             registry_path=str(registry_path),
                                             corpus_location=str(raw_path),
                                             quiet=True,
@@ -126,28 +129,28 @@ class PipelineSmokeTest(unittest.TestCase):
 
             bank = ({'bir'}, {'bir'})
             with mock.patch.object(
-                dehyphenise_v2, 'load_known_words', return_value=bank,
+                dehyphenise, 'load_known_words', return_value=bank,
             ):
                 with mock.patch.object(
-                    dehyphenise_v2, 'load_known_hyphenated',
+                    dehyphenise, 'load_known_hyphenated',
                     return_value=(set(), set()),
                 ):
                     with mock.patch.object(
-                        dehyphenise_v2, 'load_patterns', return_value=[],
+                        dehyphenise, 'load_patterns', return_value=[],
                     ):
-                        dehyphenise_v2.dehyphenise(
+                        dehyphenise.dehyphenise(
                             input_path=str(raw_path),
                             output_path=str(dehyphenised_path),
                             failed_path=str(failed_path),
                             quiet=True,
                         )
 
-            deromanise_v2.deromanise(
+            deromanise.deromanise(
                 input_path=str(dehyphenised_path),
                 output_path=str(deromanised_path),
                 quiet=True,
             )
-            labelstudio_export_v2.export(
+            labelstudio_export.export(
                 input_path=str(deromanised_path),
                 output_path=str(tasks_path),
                 quiet=True,

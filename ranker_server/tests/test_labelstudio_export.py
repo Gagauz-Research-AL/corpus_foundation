@@ -6,10 +6,13 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ETL_ROOT = REPO_ROOT.parent / 'initial_etl_raw_corpus'
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(ETL_ROOT) not in sys.path:
+    sys.path.insert(0, str(ETL_ROOT))
 
-import labelstudio_export_v2
+import labelstudio_export
 
 
 class SplitSentencesTests(unittest.TestCase):
@@ -20,7 +23,7 @@ class SplitSentencesTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            labelstudio_export_v2.split_sentences(text),
+            labelstudio_export.split_sentences(text),
             [
                 'Prima propoziție.',
                 'A doua propoziție!',
@@ -30,7 +33,7 @@ class SplitSentencesTests(unittest.TestCase):
 
     def test_drops_empty_sentences_and_strips_whitespace(self):
         self.assertEqual(
-            labelstudio_export_v2.split_sentences('  Prima propoziție.   '),
+            labelstudio_export.split_sentences('  Prima propoziție.   '),
             ['Prima propoziție.'],
         )
 
@@ -42,7 +45,7 @@ class SplitSentencesProtectedTests(unittest.TestCase):
         tags = [{'word': url, 'type': 'url'}]
 
         self.assertEqual(
-            labelstudio_export_v2.split_sentences_protected(text, tags),
+            labelstudio_export.split_sentences_protected(text, tags),
             [f'Visit {url} now.', 'Next sentence.'],
         )
 
@@ -52,7 +55,7 @@ class SplitSentencesProtectedTests(unittest.TestCase):
         tags = [{'word': email, 'type': 'email'}]
 
         self.assertEqual(
-            labelstudio_export_v2.split_sentences_protected(text, tags),
+            labelstudio_export.split_sentences_protected(text, tags),
             [f'Write to {email} today.', 'Next sentence.'],
         )
 
@@ -61,7 +64,7 @@ class BuildTokenMapsTests(unittest.TestCase):
     def test_offsets_exclude_punctuation_and_keep_hyphens(self):
         text = 'Ana, are (mere) bir-bir.'
 
-        exact_map, lower_map = labelstudio_export_v2.build_token_maps(text)
+        exact_map, lower_map = labelstudio_export.build_token_maps(text)
 
         self.assertEqual(exact_map['Ana'], [(0, 3)])
         self.assertEqual(exact_map['are'], [(5, 8)])
@@ -77,34 +80,34 @@ class BuildTokenMapsTests(unittest.TestCase):
 
 class FindTagOccurrencesTests(unittest.TestCase):
     def test_exact_match_wins_over_case_insensitive_fallback(self):
-        exact_map, lower_map = labelstudio_export_v2.build_token_maps(
+        exact_map, lower_map = labelstudio_export.build_token_maps(
             'Foo foo'
         )
 
         self.assertEqual(
-            labelstudio_export_v2.find_tag_occurrences(
+            labelstudio_export.find_tag_occurrences(
                 'Foo', exact_map, lower_map,
             ),
             [(0, 3)],
         )
 
     def test_case_insensitive_fallback_returns_all_occurrences(self):
-        exact_map, lower_map = labelstudio_export_v2.build_token_maps(
+        exact_map, lower_map = labelstudio_export.build_token_maps(
             'Foo foo'
         )
 
         self.assertEqual(
-            labelstudio_export_v2.find_tag_occurrences(
+            labelstudio_export.find_tag_occurrences(
                 'FOO', exact_map, lower_map,
             ),
             [(0, 3), (4, 7)],
         )
 
     def test_unknown_word_returns_empty_list(self):
-        exact_map, lower_map = labelstudio_export_v2.build_token_maps('Foo')
+        exact_map, lower_map = labelstudio_export.build_token_maps('Foo')
 
         self.assertEqual(
-            labelstudio_export_v2.find_tag_occurrences(
+            labelstudio_export.find_tag_occurrences(
                 'Bar', exact_map, lower_map,
             ),
             [],
@@ -114,21 +117,21 @@ class FindTagOccurrencesTests(unittest.TestCase):
 class BuildCandidatesTests(unittest.TestCase):
     def test_only_multi_variant_tags_have_candidates(self):
         self.assertEqual(
-            labelstudio_export_v2.build_candidates({
+            labelstudio_export.build_candidates({
                 'type': 'hyphenated-multi-variant',
                 'candidate': 'continua',
             }),
             ['continua'],
         )
         self.assertEqual(
-            labelstudio_export_v2.build_candidates({
+            labelstudio_export.build_candidates({
                 'type': 'hyphenised',
                 'candidate': 'ignored',
             }),
             [],
         )
         self.assertEqual(
-            labelstudio_export_v2.build_candidates({
+            labelstudio_export.build_candidates({
                 'type': 'hyphenated-multi-variant',
             }),
             [],
@@ -167,9 +170,9 @@ class BuildTasksTests(unittest.TestCase):
         }
 
     def test_tasks_have_expected_shape_tags_and_offsets(self):
-        stats = labelstudio_export_v2.new_stats()
+        stats = labelstudio_export.new_stats()
 
-        tasks = labelstudio_export_v2.build_tasks(
+        tasks = labelstudio_export.build_tasks(
             self.make_corpus(), stats,
         )
 
@@ -291,6 +294,35 @@ class BuildTasksTests(unittest.TestCase):
                 if tag['type'] != 'hyphenated-multi-variant':
                     self.assertEqual(tag['candidates'], [])
 
+    def test_deromanised_auto_tag_is_emitted_and_counted(self):
+        corpus = {
+            'files': [{
+                'file_name': 'book.pdf',
+                'pages': [{
+                    'page_nr': 0,
+                    'text': 'şedinţa',
+                    'tags': [
+                        {'word': 'şedinţa', 'type': 'deromanised-auto'},
+                    ],
+                }],
+            }],
+        }
+        stats = labelstudio_export.new_stats()
+
+        tasks = labelstudio_export.build_tasks(corpus, stats)
+
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(
+            tasks[0]['data']['tags'],
+            [{
+                'left_pos': 0,
+                'right_pos': len('şedinţa'),
+                'type': 'deromanised-auto',
+                'candidates': [],
+            }],
+        )
+        self.assertEqual(stats['tag_types']['deromanised-auto'], 1)
+
     def test_url_email_phone_use_exact_substring_matching(self):
         corpus = {
             'files': [{
@@ -309,9 +341,9 @@ class BuildTasksTests(unittest.TestCase):
                 }],
             }],
         }
-        stats = labelstudio_export_v2.new_stats()
+        stats = labelstudio_export.new_stats()
 
-        tasks = labelstudio_export_v2.build_tasks(corpus, stats)
+        tasks = labelstudio_export.build_tasks(corpus, stats)
 
         self.assertEqual(len(tasks), 1)
         tags = tasks[0]['data']['tags']
@@ -354,8 +386,8 @@ class BuildTasksTests(unittest.TestCase):
             }],
         }
 
-        tasks = labelstudio_export_v2.build_tasks(
-            corpus, labelstudio_export_v2.new_stats(),
+        tasks = labelstudio_export.build_tasks(
+            corpus, labelstudio_export.new_stats(),
         )
 
         phone_tags = [
@@ -386,8 +418,8 @@ class BuildTasksTests(unittest.TestCase):
             }],
         }
 
-        tasks = labelstudio_export_v2.build_tasks(
-            corpus, labelstudio_export_v2.new_stats(),
+        tasks = labelstudio_export.build_tasks(
+            corpus, labelstudio_export.new_stats(),
         )
 
         self.assertEqual(len(tasks), 1)
@@ -413,7 +445,7 @@ class BuildTasksTests(unittest.TestCase):
                 json.dumps(corpus, ensure_ascii=False), encoding='utf-8',
             )
 
-            labelstudio_export_v2.export(
+            labelstudio_export.export(
                 input_path=str(input_path),
                 output_path=str(output_path),
                 quiet=True,

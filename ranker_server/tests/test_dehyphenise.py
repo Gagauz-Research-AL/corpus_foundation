@@ -7,10 +7,13 @@ from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ETL_ROOT = REPO_ROOT.parent / 'initial_etl_raw_corpus'
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(ETL_ROOT) not in sys.path:
+    sys.path.insert(0, str(ETL_ROOT))
 
-import dehyphenise_v2
+import dehyphenise
 
 
 def make_vocab(exact=(), lower=None):
@@ -56,38 +59,38 @@ class IsReduplicationTests(unittest.TestCase):
         for word in ('bir-bir', 'biri-biri', 'Hêy-hêy', 'bir-bir-bir'):
             with self.subTest(word=word):
                 self.assertTrue(
-                    dehyphenise_v2.is_reduplication(word, self.vocab)
+                    dehyphenise.is_reduplication(word, self.vocab)
                 )
 
     def test_non_reduplications_and_unknown_parts_are_false(self):
         for word in ('bir-iki', '20-20', '-', 'bir-', 'xyz-xyz'):
             with self.subTest(word=word):
                 self.assertFalse(
-                    dehyphenise_v2.is_reduplication(word, self.vocab)
+                    dehyphenise.is_reduplication(word, self.vocab)
                 )
 
 
 class GenerateVariantsTests(unittest.TestCase):
     def test_single_hyphen_identity_is_excluded(self):
-        self.assertEqual(dehyphenise_v2.generate_variants('a-b'), ['ab'])
+        self.assertEqual(dehyphenise.generate_variants('a-b'), ['ab'])
 
     def test_all_non_identity_keep_or_remove_combinations(self):
         self.assertEqual(
-            dehyphenise_v2.generate_variants('a-b-c'),
+            dehyphenise.generate_variants('a-b-c'),
             ['abc', 'a-bc', 'ab-c'],
         )
 
     def test_too_many_hyphens_returns_no_variants(self):
         word = 'a-a-a-a-a-a-a-a'
         self.assertEqual(word.count('-'), 7)
-        self.assertEqual(dehyphenise_v2.generate_variants(word), [])
+        self.assertEqual(dehyphenise.generate_variants(word), [])
 
 
 class GreedyPartialTests(unittest.TestCase):
     def test_joins_longest_known_chunks(self):
         vocab = make_vocab({'premyer', 'ministru'})
         self.assertEqual(
-            dehyphenise_v2.greedy_partial(
+            dehyphenise.greedy_partial(
                 ['premyer', 'minis', 'tru'], vocab
             ),
             ['premyer', 'ministru'],
@@ -96,21 +99,21 @@ class GreedyPartialTests(unittest.TestCase):
     def test_keeps_unknown_parts_separate(self):
         vocab = make_vocab()
         self.assertEqual(
-            dehyphenise_v2.greedy_partial(['foo', 'bar'], vocab),
+            dehyphenise.greedy_partial(['foo', 'bar'], vocab),
             ['foo', 'bar'],
         )
 
     def test_prefers_the_longest_matching_chunk(self):
         vocab = make_vocab({'abc', 'abcd'})
         self.assertEqual(
-            dehyphenise_v2.greedy_partial(['ab', 'c', 'd'], vocab),
+            dehyphenise.greedy_partial(['ab', 'c', 'd'], vocab),
             ['abcd'],
         )
 
 
 class ResolveWordTests(unittest.TestCase):
     def resolve(self, word, vocab=None, known_hyph=None, patterns=None):
-        return dehyphenise_v2.resolve_word(
+        return dehyphenise.resolve_word(
             word,
             1,
             vocab if vocab is not None else make_vocab(),
@@ -226,7 +229,7 @@ class ResolveWordTests(unittest.TestCase):
 class InfoTagTests(unittest.TestCase):
     def test_url_email_and_phone_are_info_tag_types(self):
         self.assertTrue(
-            {'url', 'email', 'phone'} <= dehyphenise_v2._INFO_TAG_TYPES
+            {'url', 'email', 'phone'} <= dehyphenise._INFO_TAG_TYPES
         )
 
 
@@ -235,7 +238,7 @@ class ProcessPageTests(unittest.TestCase):
         stats = new_stats()
         pass_stats = new_pass_stats()
         failed_map = {}
-        dehyphenise_v2.process_page(
+        dehyphenise.process_page(
             page,
             'test.pdf',
             pass_no,
@@ -410,22 +413,22 @@ class DehypheniseIntegrationTests(unittest.TestCase):
             )
 
             with mock.patch.object(
-                dehyphenise_v2, 'load_known_words', return_value=bank,
+                dehyphenise, 'load_known_words', return_value=bank,
             ):
                 with mock.patch.object(
-                    dehyphenise_v2, 'load_known_hyphenated',
+                    dehyphenise, 'load_known_hyphenated',
                     return_value=(set(), set()),
                 ):
                     with mock.patch.object(
-                        dehyphenise_v2, 'load_patterns', return_value=[],
+                        dehyphenise, 'load_patterns', return_value=[],
                     ):
-                        dehyphenise_v2.dehyphenise(
+                        dehyphenise.dehyphenise(
                             input_path=str(input_path),
                             output_path=str(output_path),
                             failed_path=str(failed_path),
                             quiet=True,
                         )
-                        dehyphenise_v2.dehyphenise(
+                        dehyphenise.dehyphenise(
                             input_path=str(output_path),
                             output_path=str(output2_path),
                             failed_path=str(failed2_path),

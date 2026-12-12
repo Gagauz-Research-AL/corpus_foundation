@@ -6,16 +6,15 @@ import shutil
 import tempfile
 import threading
 
-from tagger_files.scorer import SentenceScorer, tokenize
-from tagger_files.sentence_splitter import _split_sentences
-from tagger_files.trainer import SentenceTrainer
-from tagger_files.utils import (
+from ranker_server_files.nlp.scorer import SentenceScorer, tokenize
+from ranker_server_files.nlp.sentence_splitter import _split_sentences
+from ranker_server_files.nlp.trainer import SentenceTrainer
+from ranker_server_files.nlp.utils import (
     SPM_NUMBER_PLACEHOLDER,
     TOKENIZATION_VERSION,
     TOKENIZATION_VERSION_FILE,
     extract_words,
     normalize_lm_text,
-    strip_tags,
 )
 
 
@@ -26,7 +25,7 @@ if not logger.handlers:
 
 
 class SentenceRanker:
-    def __init__(self, corpus_path=None, limit_first_file=True, perplexity_threshold=2, retrain_every=20, models_dir="tagger_files", tokenizer="morph"):
+    def __init__(self, corpus_path=None, limit_first_file=True, perplexity_threshold=2, retrain_every=20, models_dir="models", tokenizer="morph"):
         self._corpus = {"files": []}
         self._sentences = []
 
@@ -242,7 +241,7 @@ class SentenceRanker:
             self._use_perplexity = klm is not None
 
     def add_tagged(self, text):
-        self._tagged_texts.append(strip_tags(text))
+        self._tagged_texts.append(text)
         if self._should_train():
             self._train_models()
 
@@ -255,7 +254,7 @@ class SentenceRanker:
         return False
 
     def restore(self, tagged_texts):
-        clean = [strip_tags(t) for t in tagged_texts if t]
+        clean = [t for t in tagged_texts if t]
         self._tagged_texts.extend(clean)
         if self._should_train():
             self._train_models()
@@ -353,7 +352,7 @@ class SentenceRanker:
         return self.score_sentence_details(text, known_words_set)["score"]
 
     def _perplexity(self, text):
-        normalized = normalize_lm_text(strip_tags(text), SPM_NUMBER_PLACEHOLDER)
+        normalized = normalize_lm_text(text, SPM_NUMBER_PLACEHOLDER)
         return self._klm.perplexity(tokenize(normalized, self._sp))
 
     def get_next(self, known_words_set):

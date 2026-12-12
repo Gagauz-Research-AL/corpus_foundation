@@ -9,18 +9,16 @@ RUN pip install --no-cache-dir \
 WORKDIR /workspace
 
 # Copy the custom processor script
-COPY initial_etl_raw_corpus/mark_files_v2.py /workspace/mark_files_v2.py
+COPY initial_etl_raw_corpus/mark_files.py /workspace/mark_files.py
 
-COPY initial_etl_raw_corpus/extract_text_v2.py /workspace/extract_text_v2.py
+COPY initial_etl_raw_corpus/extract_text.py /workspace/extract_text.py
 COPY initial_etl_raw_corpus/extract_text_files/ /workspace/extract_text_files/
 
-COPY initial_etl_raw_corpus/dehyphenise_v2.py /workspace/dehyphenise_v2.py
-COPY initial_etl_raw_corpus/known_hyphenated_words.txt /workspace/known_hyphenated_words.txt
+COPY initial_etl_raw_corpus/dehyphenise.py /workspace/dehyphenise.py
 COPY initial_etl_raw_corpus/dehyphenise_files/ /workspace/dehyphenise_files/
 
-COPY initial_etl_raw_corpus/deromanise_v2.py /workspace/deromanise_v2.py
-COPY initial_etl_raw_corpus/known_false_romanianisms.txt /workspace/known_false_romanianisms.txt
-COPY initial_etl_raw_corpus/labelstudio_export_v2.py /workspace/labelstudio_export_v2.py
+COPY initial_etl_raw_corpus/deromanise.py /workspace/deromanise.py
+COPY initial_etl_raw_corpus/labelstudio_export.py /workspace/labelstudio_export.py
 
 COPY initial_etl_raw_corpus/build_utils/run_all_scripts.sh /workspace/run_all_scripts.sh
 RUN chmod +x /workspace/run_all_scripts.sh

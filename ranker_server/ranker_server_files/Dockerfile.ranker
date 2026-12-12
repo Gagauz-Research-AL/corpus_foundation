@@ -37,10 +37,9 @@ RUN git clone https://github.com/kpu/kenlm.git /workspace/kenlm_src && \
 
 COPY ranker_server.py /workspace/ranker_server.py
 COPY ranker_server_files/ /workspace/ranker_server_files/
-COPY tagger_files/ /workspace/tagger_files/
 
 RUN mkdir -p /workspace/ranker_projects/Default/
-COPY ../deps/labelstudio_import_v2.json /workspace/ranker_projects/Default/import.json
+COPY deps/labelstudio_import.json /workspace/ranker_projects/Default/import.json
 
 ENV RANKER_DEBUG_WORD_PERPLEXITY=true
 ENV RANKER_PROJECTS_DIR=/workspace/ranker_projects

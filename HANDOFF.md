@@ -1,119 +1,218 @@
-# HANDOFF — §33 async full-corpus ranking verification
+# HANDOFF — remove legacy V1/tagger/XML and make the pipeline unversioned
 
-> Single-use brief. Rewrite or delete after the next feature.
-> Status: implemented and verified on 2026-11-28. No production ranker code was
-> changed. No commit was made.
+> Completed handoff. Status: implemented and verified on 2026-12-12.
+> Do not commit or push unless the human explicitly asks.
 
-## Result
+## Goal
 
-§33 is closed as an already-implemented async ranking pipeline:
+Collapse the V1/V2 split into one pipeline:
 
-- `background_rebuild()` scores every undispatched sentence with
-  `SentenceRanker.score_sentence()`, sorts descending, and stores the result in
-  `_cached_scores`.
-- `dispatch.py:get_next_batch()` consumes that cache in order.
-- Novelty ordering is only the startup / no-cache fallback.
-- The old “novelty first, then re-score top 2000” behavior is gone.
+- Delete the V1 ETL scripts and every corpus XML-tag behavior.
+- Keep the metadata-based V2 implementation and rename it to unversioned names.
+- Relocate the live NLP modules out of `ranker_server/tagger_files/`.
+- Delete the old terminal tagger CLI.
+- Update tests, Docker/build files, and active documentation.
+- Preserve local data by archiving old V1 outputs before reusing their names.
 
-The only stale part was documentation. `README.md` now describes the actual
-async full-corpus behavior.
+## Key decisions
 
-## Changes
+- V1 is removed, not kept for reference in the active repository.
+- V2 becomes the standard; scripts, outputs, and tests lose the `_v2` suffix.
+- `ranker_server/tagger_files/` is not deleted blindly. The ranker server still
+  imports `scorer`, `sentence_ranker`, `sentence_splitter`, `trainer`, and
+  `utils`; move those to `ranker_server/ranker_server_files/nlp/` first.
+- Delete root `utils.py`. It is only imported by V1
+  `initial_etl_raw_corpus/extract_text.py`. The live tokenizer/scoring helpers
+  are `ranker_server/tagger_files/utils.py` and move to the new NLP package.
+- `<candidate>`, `<hyphenated>`, `<romanism>`, and `<unknown>` are V1 XML tags.
+  Remove their generation, parsing, stripping, tests, and active docs.
+- Number normalization placeholders are not XML and must stay:
+  - `数` for Morfessor
+  - `<|number|>` for SentencePiece
+- Remove `TAG_RE`, `strip_tags`, and all XML-stripping calls from the ranker.
+- Keep the Label Studio UI XML config; it is UI configuration, not corpus XML.
+- Keep rejecting legacy `data.underlines` and word-only tags with
+  `MalformedTagError`. That rejects V1 payloads; it does not support them.
+- Delete root `tests/`; `ranker_server/tests/` is the canonical suite.
+- Active docs must stop describing a V1/V2 split. Historical GENERAL-PLAN
+  sections may retain old names with a historical note.
 
-`README.md`:
+## Collision-safe order
 
-- Replaced the old two-pass/top-2000 paragraph with async full-corpus scoring,
-  cache consumption, and novelty-fallback wording.
+The new names collide with existing V1 scripts and local V1 outputs, so use this
+order:
 
-`tests/fixtures/gagauz_200.json`:
+1. Archive old V1 local outputs to:
+   `/tmp/opencode/corpus_foundation_legacy_v1_outputs_<timestamp>/`
+   Include:
+   - `initial_etl_raw_corpus/raw_corpus.json`
+   - `initial_etl_raw_corpus/dehyphenised_corpus.json`
+   - `initial_etl_raw_corpus/dehyphenised_failed.json`
+   - `initial_etl_raw_corpus/deromanised_corpus.json`
+   - `initial_etl_raw_corpus/labelstudio_import.json`
+   - old `initial_etl_raw_corpus/build_utils/output/`
+2. Delete V1 scripts and helpers.
+3. Delete root `tests/` and `tagger.py`.
+4. Move the live NLP modules to `ranker_server_files/nlp/`.
+5. Rename V2 scripts, tests, and outputs to the new names.
+6. Update imports, Docker/build scripts, tests, and docs.
+7. Run verification.
 
-- Generated programmatically from `labelstudio_import_v2.json`.
-- Uses `run_experiment.select_source_items(200)` rules: numeric tokens stripped,
-  minimum 6 words, deduplicated.
-- Source indices `207`, `225`, and `251` were removed from the eval side, leaving
-  197 texts: 150 train / 47 eval.
-- The three removed sentences were poem-like Gagauz text that entered the top 10
-  ahead of lorem.
+## Script renames
 
-`tests/test_ranker_ranking_lorem.py`:
+| Current | New |
+|---|---|
+| `initial_etl_raw_corpus/mark_files_v2.py` | `initial_etl_raw_corpus/mark_files.py` |
+| `initial_etl_raw_corpus/extract_text_v2.py` | `initial_etl_raw_corpus/extract_text.py` |
+| `initial_etl_raw_corpus/dehyphenise_v2.py` | `initial_etl_raw_corpus/dehyphenise.py` |
+| `initial_etl_raw_corpus/deromanise_v2.py` | `initial_etl_raw_corpus/deromanise.py` |
+| `initial_etl_raw_corpus/labelstudio_export_v2.py` | `initial_etl_raw_corpus/labelstudio_export.py` |
 
-- `BackgroundRankingTests`
-  - builds a project from the 197-text fixture;
-  - uses a deterministic fake ranker;
-  - runs `background_rebuild()`;
-  - asserts every fixture sentence is scored, cached, and sorted descending.
-- `StrictLoremRankingTests`
-  - trains Morfessor + KenLM on the first 150 fixture sentences;
-  - evaluates the remaining 47 Gagauz sentences mixed with 50 lorem sentences;
-  - asserts strict top-10 all-lorem;
-  - seeds Morfessor with `20261127` for deterministic runs;
-  - passes with the curated eval split;
-  - skipped when Morfessor or KenLM binaries are unavailable.
+Delete the V1 files with these names before renaming the V2 files.
 
-`GENERAL-PLAN.md`:
+## Test renames
 
-- §33 marked verified/documented.
-- Decision log and top status updated.
-- Parent suite count updated to 179 (1 skipped locally).
+| Current | New |
+|---|---|
+| `ranker_server/tests/test_mark_files_v2.py` | `ranker_server/tests/test_mark_files.py` |
+| `ranker_server/tests/test_extract_text_v2.py` | `ranker_server/tests/test_extract_text.py` |
+| `ranker_server/tests/test_dehyphenise_v2.py` | `ranker_server/tests/test_dehyphenise.py` |
+| `ranker_server/tests/test_deromanise_v2.py` | `ranker_server/tests/test_deromanise.py` |
+| `ranker_server/tests/test_labelstudio_export_v2.py` | `ranker_server/tests/test_labelstudio_export.py` |
+| `ranker_server/tests/test_pipeline_v2.py` | `ranker_server/tests/test_pipeline.py` |
+| `ranker_server/tests/test_ranker_server_v2.py` | `ranker_server/tests/test_ranker_server.py` |
 
-## Strict lorem-top result
+Delete the entire root `tests/` tree.
 
-Current scoring is:
+## Output renames
 
-`(0.7 * log(max(perplexity, 1.0)) + 0.3 * novelty) / 100.0`
+| Current | New |
+|---|---|
+| `raw_corpus_v2.json` | `raw_corpus.json` |
+| `dehyphenised_corpus_v2.json` | `dehyphenised_corpus.json` |
+| `dehyphenised_failed_v2.json` | `dehyphenised_failed.json` |
+| `deromanised_corpus_v2.json` | `deromanised_corpus.json` |
+| `labelstudio_import_v2.json` | `labelstudio_import.json` |
+| `registry.json` | unchanged |
 
-Original top-10 was 8 lorem / 2 Gagauz. After removing the three poem-like eval
-sentences, the strict top-10 is **10 lorem / 0 Gagauz** and the test passes.
+Also rename:
 
-Removed eval sentences:
+```text
+ranker_server/deps/labelstudio_import_v2.json
+→ ranker_server/deps/labelstudio_import.json
+```
 
-1. Source index `225`:
-   - `Gagauzçaya çevirdi Todur ZANET TÜRK DÜNNÄSINDAN ŞİİR...`
-   - score `0.0801`, perplexity `97.82`, novelty `16`
-2. Source index `207`:
-   - `Yabanıyı korumak için SÖZ "İnsan insana-yabanı" Tomass GOBBS...`
-   - score `0.0727`, perplexity `122.49`, novelty `13`
-3. Source index `251`:
-   - `Titsi erdä, Koladele, Tütün tütiy, Koladele, O tütünde, Koladele, Üç genç yanêy, Koladele. İlk gencin da, Koladele, Elleri yanêy, Koladele, - Neçin yanêy?`
-   - score `0.0682`, perplexity `152.52`, novelty `11`
+## Code and build changes
 
-## Decisions
+- Move to `ranker_server/ranker_server_files/nlp/`:
+  - `scorer.py`
+  - `sentence_ranker.py`
+  - `sentence_splitter.py`
+  - `trainer.py`
+  - `utils.py`
+- Delete `ranker_server/tagger_files/`, including ignored local model artifacts
+  and its `.gitignore`.
+- Change `SentenceRanker.models_dir` default from `"tagger_files"` to `"models"`.
+- Update imports in:
+  - `ranker_server/ranker_server_files/project.py`
+  - `ranker_server/ranker_server_files/dispatch.py`
+  - `ranker_server/ranker_server_files/handlers.py`
+  - `ranker_server/ranker_server_files/manual_corpus.py`
+  - both `ranker_server_test.py` copies
+  - canonical tests and trainer stubs
+- Remove `strip_tags`/`TAG_RE`; replace `strip_tags(text)` with plain text.
+- Update V2 script defaults and CLI help to the unversioned input/output names.
+- Update:
+  - `initial_etl_raw_corpus/build_utils/Docker.ingest`
+  - `initial_etl_raw_corpus/build_utils/run_all_scripts.sh`
+  - `ranker_server/build_utils/build_run_ranker_srv.bat`
+  - `ranker_server/ranker_server_files/Dockerfile.ranker`
+- Remove `COPY tagger_files/` from the ranker Dockerfile.
+- Update the deps copy/COPY to `deps/labelstudio_import.json`.
+- Remove obsolete `tagger_files` rules from `.gitignore`.
 
-- Do **not** re-check `_dispatched_indices` while consuming the cache. The user
-  rejected this as low value for small batches.
-- Do **not** change the scoring formula as part of §33.
-- Keep the strict all-top-10 assertion; it now passes with the curated eval set.
-- No text-tagger, Docker, model-version, or retraining changes.
+## XML and exploratory cleanup
+
+- Delete V1 scripts:
+  - `mark_files.py`
+  - `extract_text.py`
+  - `dehyphenise.py`
+  - `deromanise.py`
+  - `labelstudio_export.py`
+  - `dehyphenise_util.py`
+  - root `utils.py`
+- Remove `<candidate>`/`<hyphenated>`/`<romanism>` handling from:
+  - `exploratory_scripts/count_word_occurrences.py`
+  - `exploratory_scripts/n_gram_util.py`
+  - `exploratory_scripts/sentence_piece_model.py`
+- Delete or regenerate `exploratory_scripts/occurences.txt`; it currently has
+  9,370 legacy XML-tag lines.
+- Keep the canonical input/output paths in exploratory scripts, now backed by
+  the renamed V2 artifacts.
+- Remove `<candidate>` cases from tests that existed only to test XML stripping.
+- Keep number-normalization tests using `数` and `<|number|>`.
+
+## Documentation changes
+
+- `README.md`:
+  - Remove the entire V1 legacy section.
+  - Remove the Terminal CLI Tagger.
+  - Describe one unversioned pipeline.
+  - Update run order, stage names, output table, repository layout, container
+    contents, Shared State, SentencePiece notes, key decisions, and pitfalls.
+  - Keep the Label Studio UI XML config.
+- `USAGE.md`:
+  - Remove `(v2)` and the legacy-script relationship section.
+  - Use `mark_files.py`.
+- `GENERAL-PLAN.md`:
+  - Add the new cleanup section after §61.
+  - Update active constraints/layout references.
+  - Leave historical sections intact with a historical-name note.
+- `HANDOFF.md`: this file.
 
 ## Verification
 
-Default parent suite:
-
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
-# Ran 179 tests ... OK (skipped=1)
+cd ranker_server
+python3 -B -m unittest discover -s tests -p 'test_*.py'
+python3 -B -m unittest tests.test_ranker_server tests.test_e2e_alignment
 ```
 
-Strict lorem integration test with experiment dependencies:
+Also verify:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 /tmp/lm_number_fitler_venv/bin/python -B \
-  -m unittest tests.test_ranker_ranking_lorem.StrictLoremRankingTests -v
-# Ran 1 test ... OK
+git grep -n '_v2\.py\|_v2\.json' -- ':!GENERAL-PLAN.md'
+git grep -n '<candidate>\|<hyphenated>\|<romanism>\|<unknown>\|strip_tags\|TAG_RE' -- '*.py' '*.md' '*.sh' '*.bat'
+git diff --check
 ```
 
-Environment notes:
+Expected:
 
-- Default `python3` lacks `morfessor`, `kenlm`, and `sentencepiece`.
-- `/tmp/lm_number_fitler_venv/bin/python` has `morfessor` and `sentencepiece`,
-  but not the Python `kenlm` module.
-- The integration test uses a test-local `query`-based wrapper around the real
-  KenLM binaries under:
-  `/workspace/corpus_foundation/lm_validator/vcpkg/installed/x64-linux/tools/kenlm`
-- The test also checks `lm_validator/kenlm/build/bin` first if present.
+- No active references to `tagger_files`, `tagger.py`, `_v2.py`, or `_v2.json`.
+- No active XML corpus-tag handling or tests.
+- Number placeholders `数` and `<|number|>` still work and remain tested.
+- Canonical suite passes.
+- No commit or push unless requested.
 
-## Next
+## Completion (2026-12-12)
 
-- §46 (webhook must accept during training) remains the next operational backlog
-  item.
-- The strict lorem test is now a passing regression test, not an expected failure.
+- Old V1 outputs archived at
+  `/tmp/opencode/corpus_foundation_legacy_v1_outputs_20261212_153916/`.
+- Original `ranker_server/tagger_files/` archived at
+  `/tmp/opencode/corpus_foundation_tagger_files_20261212_153916/`.
+- V1 scripts, helpers, root tests, `tagger.py`, root `utils.py`, and
+  `exploratory_scripts/occurences.txt` removed.
+- Live NLP modules moved to `ranker_server/ranker_server_files/nlp/`; the
+  `tagger_files` package is gone.
+- V2 scripts, tests, outputs, and deps renamed to unversioned names; imports,
+  defaults, Docker/build files, `.gitignore`, and exploratory scripts updated.
+- `README.md`, `USAGE.md`, and `build_utils/README.md` describe one unversioned
+  pipeline; active XML/tagger/V2 references are removed.
+- Verification passed:
+  - `cd ranker_server && python3 -B -m unittest discover -s tests -p 'test_*.py'`
+    (288 tests, 1 skipped).
+  - `git grep` acceptance scan: no active `tagger.py`, `tagger_files`,
+    `strip_tags`, `TAG_RE`, `_v2.py`, `_v2.json`, or corpus XML tags.
+  - `python3 -m py_compile` on the changed Python modules.
+  - `git diff --check`.
+- No commit or push was made.

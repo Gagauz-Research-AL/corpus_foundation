@@ -1,7 +1,7 @@
 import unittest
 
-from tagger_files.scorer import SentenceScorer, tokenize_morph
-from tagger_files.utils import (
+from ranker_server_files.nlp.scorer import SentenceScorer, tokenize_morph
+from ranker_server_files.nlp.utils import (
     MORFESSOR_NUMBER_PLACEHOLDER,
     SPM_NUMBER_PLACEHOLDER,
     extract_words,
@@ -130,7 +130,7 @@ class NumberNormalizationTests(unittest.TestCase):
     def test_extract_words_skips_numbers_and_placeholders(self):
         words = extract_words(
             "Ana 19-da, 1615gr COVID-19 2024. 3D 15th "
-            "数-da <|number|>-da <candidate>söz</candidate>"
+            "数-da <|number|>-da söz"
         )
         self.assertEqual(words, {"ana", "covid-19", "söz"})
 
@@ -222,7 +222,10 @@ class TrainerNumberNormalizationTests(unittest.TestCase):
         fake_spm.SentencePieceTrainer = _FakeSpTrainer
         fake_spm.SentencePieceProcessor = _FakeSpProcessor
 
-        path = Path(__file__).resolve().parent.parent / "tagger_files" / "trainer.py"
+        path = (
+            Path(__file__).resolve().parent.parent
+            / "ranker_server_files" / "nlp" / "trainer.py"
+        )
         spec = importlib.util.spec_from_file_location(
             "trainer_number_normalization_test", path,
         )

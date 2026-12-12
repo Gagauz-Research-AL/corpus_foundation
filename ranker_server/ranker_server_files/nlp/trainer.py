@@ -8,8 +8,8 @@ import kenlm
 import morfessor
 import sentencepiece as spm
 
-from tagger_files.scorer import tokenize, tokenize_morph
-from tagger_files.utils import (
+from ranker_server_files.nlp.scorer import tokenize, tokenize_morph
+from ranker_server_files.nlp.utils import (
     MORFESSOR_NUMBER_PLACEHOLDER,
     SPM_NUMBER_PLACEHOLDER,
     normalize_lm_text,

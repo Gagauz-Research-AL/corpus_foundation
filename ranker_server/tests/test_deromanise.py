@@ -6,22 +6,25 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ETL_ROOT = REPO_ROOT.parent / 'initial_etl_raw_corpus'
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(ETL_ROOT) not in sys.path:
+    sys.path.insert(0, str(ETL_ROOT))
 
-import deromanise_v2
+import deromanise
 
 
 class MapRomanismsTests(unittest.TestCase):
     def test_maps_romanian_diacritics_to_gagauz_equivalents(self):
         self.assertEqual(
-            deromanise_v2.map_romanisms('șțȘȚ'),
+            deromanise.map_romanisms('șțȘȚ'),
             'şţŞŢ',
         )
 
     def test_leaves_other_characters_unchanged(self):
         self.assertEqual(
-            deromanise_v2.map_romanisms('Ana are mere.'),
+            deromanise.map_romanisms('Ana are mere.'),
             'Ana are mere.',
         )
 
@@ -32,7 +35,7 @@ class FalseRomanianismBankTests(unittest.TestCase):
             missing = Path(tmp) / 'missing.txt'
 
             self.assertEqual(
-                deromanise_v2.load_false_romanianisms(str(missing)), set(),
+                deromanise.load_false_romanianisms(str(missing)), set(),
             )
 
     def test_load_normalizes_lines_and_skips_empty_entries(self):
@@ -44,7 +47,7 @@ class FalseRomanianismBankTests(unittest.TestCase):
             )
 
             self.assertEqual(
-                deromanise_v2.load_false_romanianisms(str(path)),
+                deromanise.load_false_romanianisms(str(path)),
                 {'sţenariada', 'şţenariadă'},
             )
 
@@ -57,9 +60,9 @@ class FalseRomanianismBankTests(unittest.TestCase):
                 {'word': 'sțenariada', 'type': 'proper-term'},
             ],
         }
-        stats = deromanise_v2.new_stats()
+        stats = deromanise.new_stats()
 
-        deromanise_v2.process_page(
+        deromanise.process_page(
             page, 'x.pdf', set(), stats, {'sţenariada'},
         )
 
@@ -81,9 +84,9 @@ class FalseRomanianismBankTests(unittest.TestCase):
             'page_nr': 0,
             'text': 'şțenariadă, șțenariadă',
         }
-        stats = deromanise_v2.new_stats()
+        stats = deromanise.new_stats()
 
-        deromanise_v2.process_page(
+        deromanise.process_page(
             page, 'x.pdf', set(), stats, {'şţenariadă'},
         )
 
@@ -107,8 +110,8 @@ class FalseRomanianismBankTests(unittest.TestCase):
             ],
         }
 
-        deromanise_v2.process_page(
-            page, 'x.pdf', set(), deromanise_v2.new_stats(), set(),
+        deromanise.process_page(
+            page, 'x.pdf', set(), deromanise.new_stats(), set(),
         )
 
         self.assertEqual(
@@ -125,7 +128,7 @@ class BuildKnownWordsTests(unittest.TestCase):
             }],
         }
 
-        known = deromanise_v2.build_known_words(corpus)
+        known = deromanise.build_known_words(corpus)
 
         self.assertEqual(known, {'ședința', '20-20', 'și', 'foo'})
 
@@ -134,23 +137,23 @@ class ReplaceWordTests(unittest.TestCase):
     def test_replaces_whole_token_and_preserves_punctuation(self):
         text = '(ședința), ședința!'
 
-        replaced = deromanise_v2.replace_word(text, 'ședința', 'şedinţa')
+        replaced = deromanise.replace_word(text, 'ședința', 'şedinţa')
 
         self.assertEqual(replaced, '(şedinţa), şedinţa!')
 
     def test_does_not_replace_inside_longer_word(self):
         self.assertEqual(
-            deromanise_v2.replace_word('foobar foo', 'foo', 'bar'),
+            deromanise.replace_word('foobar foo', 'foo', 'bar'),
             'foobar bar',
         )
 
     def test_handles_word_with_internal_quote(self):
         self.assertEqual(
-            deromanise_v2.replace_word("x a'b y", "a'b", "a'c"),
+            deromanise.replace_word("x a'b y", "a'b", "a'c"),
             "x a'c y",
         )
         self.assertEqual(
-            deromanise_v2.replace_word("(a'b)", "a'b", "a'c"),
+            deromanise.replace_word("(a'b)", "a'b", "a'c"),
             "(a'c)",
         )
 
@@ -169,7 +172,7 @@ class GatherCandidatesTests(unittest.TestCase):
             ],
         }
 
-        self.assertEqual(deromanise_v2.gather_candidates(page), [])
+        self.assertEqual(deromanise.gather_candidates(page), [])
 
     def test_info_tagged_words_get_no_romanism_tag(self):
         tags = [
@@ -185,9 +188,9 @@ class GatherCandidatesTests(unittest.TestCase):
             ),
             'tags': [dict(tag) for tag in tags],
         }
-        stats = deromanise_v2.new_stats()
+        stats = deromanise.new_stats()
 
-        deromanise_v2.process_page(page, 'x.pdf', set(), stats)
+        deromanise.process_page(page, 'x.pdf', set(), stats)
 
         self.assertEqual(page['tags'], tags)
         self.assertEqual(stats['checked'], 0)
@@ -200,9 +203,9 @@ class GatherCandidatesTests(unittest.TestCase):
 class ProcessPageTests(unittest.TestCase):
     def test_option_b_success_replaces_word_and_keeps_no_tag(self):
         page = {'page_nr': 0, 'text': 'Ședința aici.'}
-        stats = deromanise_v2.new_stats()
+        stats = deromanise.new_stats()
 
-        deromanise_v2.process_page(
+        deromanise.process_page(
             page, 'x.pdf', {'şedinţa', 'aici'}, stats,
         )
 
@@ -214,9 +217,9 @@ class ProcessPageTests(unittest.TestCase):
 
     def test_option_b_failure_adds_romanism_tag_without_candidate(self):
         page = {'page_nr': 1, 'text': 'Ședința'}
-        stats = deromanise_v2.new_stats()
+        stats = deromanise.new_stats()
 
-        deromanise_v2.process_page(page, 'x.pdf', set(), stats)
+        deromanise.process_page(page, 'x.pdf', set(), stats)
 
         self.assertEqual(page['text'], 'Ședința')
         self.assertEqual(page['tags'], [{'word': 'Ședința', 'type': 'romanism'}])
@@ -225,7 +228,7 @@ class ProcessPageTests(unittest.TestCase):
         self.assertEqual(stats['found'], 0)
         self.assertEqual(stats['not_found'], 1)
 
-        deromanise_v2.process_page(page, 'x.pdf', set(), stats)
+        deromanise.process_page(page, 'x.pdf', set(), stats)
 
         self.assertEqual(page['tags'], [{'word': 'Ședința', 'type': 'romanism'}])
 
@@ -241,9 +244,9 @@ class ProcessPageTests(unittest.TestCase):
                 {'word': 'Ședința', 'case_type': 'title_case', 'pass': 1},
             ],
         }
-        stats = deromanise_v2.new_stats()
+        stats = deromanise.new_stats()
 
-        deromanise_v2.process_page(page, 'x.pdf', {'şedinţa'}, stats)
+        deromanise.process_page(page, 'x.pdf', {'şedinţa'}, stats)
 
         self.assertEqual(page['text'], 'Şedinţa')
         self.assertEqual(
@@ -279,13 +282,13 @@ class DeromaniseIntegrationTests(unittest.TestCase):
             )
             bank_path.write_text('sţenariada\n', encoding='utf-8')
 
-            deromanise_v2.deromanise(
+            deromanise.deromanise(
                 input_path=str(input_path),
                 output_path=str(output_path),
                 bank_path=str(bank_path),
                 quiet=True,
             )
-            deromanise_v2.deromanise(
+            deromanise.deromanise(
                 input_path=str(output_path),
                 output_path=str(output2_path),
                 bank_path=str(bank_path),
@@ -328,12 +331,12 @@ class DeromaniseIntegrationTests(unittest.TestCase):
                 json.dumps(corpus, ensure_ascii=False), encoding='utf-8',
             )
 
-            deromanise_v2.deromanise(
+            deromanise.deromanise(
                 input_path=str(input_path),
                 output_path=str(output_path),
                 quiet=True,
             )
-            deromanise_v2.deromanise(
+            deromanise.deromanise(
                 input_path=str(output_path),
                 output_path=str(output2_path),
                 quiet=True,

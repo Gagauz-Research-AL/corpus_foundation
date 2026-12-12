@@ -16,8 +16,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ETL_ROOT = REPO_ROOT.parent / 'initial_etl_raw_corpus'
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(ETL_ROOT) not in sys.path:
+    sys.path.insert(0, str(ETL_ROOT))
 
-import extract_text_v2
+import extract_text
 
 
 _GLOBAL_NAMES = (
@@ -81,76 +83,76 @@ def make_fake_client(pages_by_name):
 class ExtractTextTestCase(unittest.TestCase):
     def setUp(self):
         self._saved = {
-            name: getattr(extract_text_v2, name) for name in _GLOBAL_NAMES
+            name: getattr(extract_text, name) for name in _GLOBAL_NAMES
         }
-        extract_text_v2._allowed_chars = set(
+        extract_text._allowed_chars = set(
             string.ascii_letters + string.digits + " .,!?;:'\"()[]-"
         )
-        extract_text_v2._allowed_patterns = []
-        extract_text_v2._not_allowed_patterns = []
-        extract_text_v2._transformations = []
-        extract_text_v2._illegal_chars = {}
+        extract_text._allowed_patterns = []
+        extract_text._not_allowed_patterns = []
+        extract_text._transformations = []
+        extract_text._illegal_chars = {}
 
     def tearDown(self):
         for name, value in self._saved.items():
-            setattr(extract_text_v2, name, value)
+            setattr(extract_text, name, value)
 
 
 class StripSurroundingPunctuationTests(unittest.TestCase):
     def test_strips_leading_and_trailing_punctuation(self):
         self.assertEqual(
-            extract_text_v2.strip_surrounding_punctuation('„word,'),
+            extract_text.strip_surrounding_punctuation('„word,'),
             ('word', '„', ','),
         )
         self.assertEqual(
-            extract_text_v2.strip_surrounding_punctuation('...word!?'),
+            extract_text.strip_surrounding_punctuation('...word!?'),
             ('word', '...', '!?'),
         )
 
     def test_keeps_hyphens_at_the_edges(self):
         self.assertEqual(
-            extract_text_v2.strip_surrounding_punctuation('-word-'),
+            extract_text.strip_surrounding_punctuation('-word-'),
             ('-word-', '', ''),
         )
 
     def test_plain_word_has_no_punctuation(self):
         self.assertEqual(
-            extract_text_v2.strip_surrounding_punctuation('word'),
+            extract_text.strip_surrounding_punctuation('word'),
             ('word', '', ''),
         )
 
 
 class PassesFilterTests(ExtractTextTestCase):
     def test_allowed_characters_pass(self):
-        extract_text_v2._allowed_chars = set('abc')
-        self.assertTrue(extract_text_v2.passes_filter('abc'))
+        extract_text._allowed_chars = set('abc')
+        self.assertTrue(extract_text.passes_filter('abc'))
 
     def test_allowed_pattern_is_fallback(self):
-        extract_text_v2._allowed_chars = set('abc')
-        extract_text_v2._allowed_patterns = [re.compile(r'\d+-\w+')]
-        self.assertTrue(extract_text_v2.passes_filter('123-abc'))
-        self.assertFalse(extract_text_v2.passes_filter('123_abc'))
+        extract_text._allowed_chars = set('abc')
+        extract_text._allowed_patterns = [re.compile(r'\d+-\w+')]
+        self.assertTrue(extract_text.passes_filter('123-abc'))
+        self.assertFalse(extract_text.passes_filter('123_abc'))
 
     def test_unknown_word_fails_both_stages(self):
-        extract_text_v2._allowed_chars = set('abc')
-        extract_text_v2._allowed_patterns = [re.compile(r'\d+')]
-        self.assertFalse(extract_text_v2.passes_filter('abX'))
+        extract_text._allowed_chars = set('abc')
+        extract_text._allowed_patterns = [re.compile(r'\d+')]
+        self.assertFalse(extract_text.passes_filter('abX'))
 
 
 class ProcessTextTests(ExtractTextTestCase):
     def test_soft_hyphen_join(self):
         stats = new_stats()
-        result, tags = extract_text_v2.process_text('co\u00ad operate', stats)
+        result, tags = extract_text.process_text('co\u00ad operate', stats)
 
         self.assertEqual(result, 'cooperate')
         self.assertEqual(tags, [])
         self.assertEqual(stats['soft_hyphen_joins'], 1)
 
     def test_blacklist_replaces_with_space_and_collapses_horizontal_space(self):
-        extract_text_v2._not_allowed_patterns = [re.compile('REMOVE ME')]
+        extract_text._not_allowed_patterns = [re.compile('REMOVE ME')]
         stats = new_stats()
 
-        result, tags = extract_text_v2.process_text(
+        result, tags = extract_text.process_text(
             'alpha REMOVE ME\t beta REMOVE ME gamma', stats,
         )
 
@@ -159,10 +161,10 @@ class ProcessTextTests(ExtractTextTestCase):
         self.assertEqual(stats['blacklist_removals']['REMOVE ME'], 2)
 
     def test_plain_substring_transformations_are_applied_in_order(self):
-        extract_text_v2._transformations = [('foo', 'bar'), ('bar', 'baz')]
+        extract_text._transformations = [('foo', 'bar'), ('bar', 'baz')]
         stats = new_stats()
 
-        result, tags = extract_text_v2.process_text('foo baz foo', stats)
+        result, tags = extract_text.process_text('foo baz foo', stats)
 
         self.assertEqual(result, 'baz baz baz')
         self.assertEqual(tags, [])
@@ -170,25 +172,25 @@ class ProcessTextTests(ExtractTextTestCase):
         self.assertEqual(stats['transformations_applied']['bar -> baz'], 2)
 
     def test_illegal_characters_are_grouped_by_char(self):
-        extract_text_v2._allowed_chars = set('abc')
-        extract_text_v2._allowed_patterns = []
+        extract_text._allowed_chars = set('abc')
+        extract_text._allowed_patterns = []
         stats = new_stats()
 
-        result, tags = extract_text_v2.process_text('abXcd abYcd abXcd', stats)
+        result, tags = extract_text.process_text('abXcd abYcd abXcd', stats)
 
         self.assertEqual(result, '')
         self.assertEqual(tags, [])
         self.assertEqual(stats['tokens_dropped'], 3)
-        self.assertEqual(extract_text_v2._illegal_chars['X'], {'abXcd'})
-        self.assertEqual(extract_text_v2._illegal_chars['Y'], {'abYcd'})
+        self.assertEqual(extract_text._illegal_chars['X'], {'abXcd'})
+        self.assertEqual(extract_text._illegal_chars['Y'], {'abYcd'})
 
     def test_illegal_report_format_is_grouped(self):
-        extract_text_v2._allowed_chars = set('abc')
-        extract_text_v2._illegal_chars = {'X': {'abXcd'}}
+        extract_text._allowed_chars = set('abc')
+        extract_text._illegal_chars = {'X': {'abXcd'}}
         buffer = io.StringIO()
 
         with redirect_stdout(buffer):
-            extract_text_v2.get_illegal_chars_report()
+            extract_text.get_illegal_chars_report()
 
         self.assertEqual(
             buffer.getvalue(),
@@ -198,7 +200,7 @@ class ProcessTextTests(ExtractTextTestCase):
     def test_urls_and_emails_are_tagged_and_exempt_from_filter(self):
         stats = new_stats()
 
-        result, tags = extract_text_v2.process_text(
+        result, tags = extract_text.process_text(
             'site https://example.com/a?x=1#top mail user@example.com, end.',
             stats,
         )
@@ -219,7 +221,7 @@ class ProcessTextTests(ExtractTextTestCase):
     def test_url_trailing_punctuation_is_trimmed_from_tag(self):
         stats = new_stats()
 
-        result, tags = extract_text_v2.process_text(
+        result, tags = extract_text.process_text(
             'See (http://example.com).', stats,
         )
 
@@ -234,7 +236,7 @@ class ProcessTextTests(ExtractTextTestCase):
         ):
             with self.subTest(phone=phone):
                 stats = new_stats()
-                result, tags = extract_text_v2.process_text(
+                result, tags = extract_text.process_text(
                     f'Tel. {phone},', stats,
                 )
 
@@ -256,7 +258,7 @@ class ProcessTextTests(ExtractTextTestCase):
             'telefon televideniye telstvosu telegrama',
         ):
             with self.subTest(text=text):
-                result, tags = extract_text_v2.process_text(
+                result, tags = extract_text.process_text(
                     text, new_stats(),
                 )
 
@@ -266,7 +268,7 @@ class ProcessTextTests(ExtractTextTestCase):
     def test_phone_internal_whitespace_is_normalized(self):
         stats = new_stats()
 
-        result, tags = extract_text_v2.process_text(
+        result, tags = extract_text.process_text(
             'Call 022\t28-18-04 now', stats,
         )
 
@@ -279,7 +281,7 @@ class ProcessTextTests(ExtractTextTestCase):
     def test_tags_are_deduplicated_in_insertion_order(self):
         stats = new_stats()
 
-        _, tags = extract_text_v2.process_text(
+        _, tags = extract_text.process_text(
             'http://a.com http://a.com user@b.com user@b.com', stats,
         )
 
@@ -296,7 +298,7 @@ class ProcessTextTests(ExtractTextTestCase):
     def test_same_type_url_containment_absorbs_shorter_tag(self):
         stats = new_stats()
 
-        result, tags = extract_text_v2.process_text(
+        result, tags = extract_text.process_text(
             'http://anasozu http://anasozu.com/x', stats,
         )
 
@@ -313,13 +315,13 @@ class ProcessTextTests(ExtractTextTestCase):
         ]
 
         self.assertEqual(
-            extract_text_v2.absorb_same_type_tags(tags), tags,
+            extract_text.absorb_same_type_tags(tags), tags,
         )
 
     def test_stats_count_surviving_tags_after_absorption(self):
         stats = new_stats()
 
-        extract_text_v2.process_text(
+        extract_text.process_text(
             'http://anasozu http://anasozu.com/x http://anasozu.com/y '
             'user@example.com 022 28-18-04',
             stats,
@@ -367,7 +369,7 @@ class ExtractTests(ExtractTextTestCase):
                 }],
             }), encoding='utf-8')
 
-            corpus_path = root / 'raw_corpus_v2.json'
+            corpus_path = root / 'raw_corpus.json'
             client, created = make_fake_client({
                 'sample.pdf': [
                     'Hello world.',
@@ -377,12 +379,12 @@ class ExtractTests(ExtractTextTestCase):
             })
 
             with mock.patch.object(
-                extract_text_v2, 'load_all_configs', lambda: None
+                extract_text, 'load_all_configs', lambda: None
             ):
                 with mock.patch.object(
-                    extract_text_v2, 'pyMupdfClient', client
+                    extract_text, 'pyMupdfClient', client
                 ):
-                    corpus = extract_text_v2.extract(
+                    corpus = extract_text.extract(
                         registry_path=str(registry_path),
                         corpus_location=str(corpus_path),
                         quiet=True,
@@ -452,7 +454,7 @@ class ExtractTests(ExtractTextTestCase):
                 }],
             }), encoding='utf-8')
 
-            corpus_path = root / 'raw_corpus_v2.json'
+            corpus_path = root / 'raw_corpus.json'
             page_text = (
                 'Contact https://example.com/a?x=1 user@example.com '
                 '022 28-18-04 telefon.'
@@ -460,12 +462,12 @@ class ExtractTests(ExtractTextTestCase):
             client, _ = make_fake_client({'sample.pdf': [page_text]})
 
             with mock.patch.object(
-                extract_text_v2, 'load_all_configs', lambda: None
+                extract_text, 'load_all_configs', lambda: None
             ):
                 with mock.patch.object(
-                    extract_text_v2, 'pyMupdfClient', client
+                    extract_text, 'pyMupdfClient', client
                 ):
-                    corpus = extract_text_v2.extract(
+                    corpus = extract_text.extract(
                         registry_path=str(registry_path),
                         corpus_location=str(corpus_path),
                         quiet=True,
@@ -505,10 +507,10 @@ class ExtractTests(ExtractTextTestCase):
             }), encoding='utf-8')
 
             with mock.patch.object(
-                extract_text_v2, 'load_all_configs', lambda: None
+                extract_text, 'load_all_configs', lambda: None
             ):
                 with self.assertRaises(FileNotFoundError):
-                    extract_text_v2.extract(
+                    extract_text.extract(
                         registry_path=str(registry_path),
                         corpus_location=str(root / 'out.json'),
                         quiet=True,
@@ -532,18 +534,18 @@ class ExtractTests(ExtractTextTestCase):
                 }],
             }), encoding='utf-8')
 
-            corpus_path = root / 'raw_corpus_v2.json'
+            corpus_path = root / 'raw_corpus.json'
             client, created = make_fake_client({
                 'sample.pdf': ['Hello world.'],
             })
 
             with mock.patch.object(
-                extract_text_v2, 'load_all_configs', lambda: None
+                extract_text, 'load_all_configs', lambda: None
             ):
                 with mock.patch.object(
-                    extract_text_v2, 'pyMupdfClient', client
+                    extract_text, 'pyMupdfClient', client
                 ):
-                    corpus = extract_text_v2.extract(
+                    corpus = extract_text.extract(
                         registry_path=str(registry_path),
                         corpus_location=str(corpus_path),
                         quiet=True,
@@ -557,10 +559,10 @@ class ExtractTests(ExtractTextTestCase):
 
     def test_build_skip_map_requires_relative_path(self):
         with self.assertRaises(KeyError):
-            extract_text_v2.build_skip_map({'files': [{'directory': '.'}]})
+            extract_text.build_skip_map({'files': [{'directory': '.'}]})
 
     def test_build_skip_map_keeps_only_non_empty_page_sets(self):
-        result = extract_text_v2.build_skip_map({
+        result = extract_text.build_skip_map({
             'files': [
                 {
                     'file_name': 'a.pdf',

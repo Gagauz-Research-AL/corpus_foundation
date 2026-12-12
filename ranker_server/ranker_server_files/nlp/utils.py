@@ -1,7 +1,6 @@
 import re
 import string
 
-TAG_RE = re.compile(r'<[^>]+>')
 PUNCTUATION = set(string.punctuation)
 
 MORFESSOR_NUMBER_PLACEHOLDER = "数"
@@ -15,10 +14,6 @@ ATOMIC_LM_TOKENS = frozenset({
 
 _NUMERIC_LITERAL_RE = re.compile(r"\d+(?:[.,:/]\d+)*(?:-\d+(?:[.,:/]\d+)*)*")
 _CODE_LIKE_RE = re.compile(r"[./\\][^\W\d_]", re.UNICODE)
-
-
-def strip_tags(text):
-    return TAG_RE.sub('', text)
 
 
 def _split_outer_punctuation(token):
@@ -86,7 +81,7 @@ def extract_words(text):
         token for token in text.split()
         if not any(placeholder in token for placeholder in ATOMIC_LM_TOKENS)
     ]
-    clean = strip_tags(" ".join(kept)).lower()
+    clean = " ".join(kept).lower()
     words = clean.split()
     result = set()
     for raw_word in words:

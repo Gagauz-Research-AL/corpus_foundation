@@ -9,10 +9,13 @@ from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ETL_ROOT = REPO_ROOT.parent / 'initial_etl_raw_corpus'
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(ETL_ROOT) not in sys.path:
+    sys.path.insert(0, str(ETL_ROOT))
 
-import mark_files_v2
+import mark_files
 
 
 class FakePage:
@@ -67,7 +70,7 @@ class FindAllPdfsTests(unittest.TestCase):
 
             found = {
                 relative_path: Path(file_path).name
-                for file_path, relative_path in mark_files_v2.find_all_pdfs(str(root))
+                for file_path, relative_path in mark_files.find_all_pdfs(str(root))
             }
 
         self.assertEqual(found, {
@@ -81,10 +84,10 @@ class LoadSkipRegistryTests(unittest.TestCase):
     def test_missing_file_returns_empty_registry(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / 'skip.json'
-            self.assertEqual(mark_files_v2.load_skip_registry(str(missing)), {})
+            self.assertEqual(mark_files.load_skip_registry(str(missing)), {})
 
     def test_none_path_returns_empty_registry(self):
-        self.assertEqual(mark_files_v2.load_skip_registry(None), {})
+        self.assertEqual(mark_files.load_skip_registry(None), {})
 
     def test_valid_file_returns_page_sets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,7 +97,7 @@ class LoadSkipRegistryTests(unittest.TestCase):
                 encoding='utf-8',
             )
 
-            loaded = mark_files_v2.load_skip_registry(str(skip_path))
+            loaded = mark_files.load_skip_registry(str(skip_path))
 
         self.assertEqual(loaded, {'a.pdf': {1, 3}, 'b.pdf': set()})
         self.assertIsInstance(loaded['a.pdf'], set)
@@ -106,8 +109,8 @@ class GetUnprocessedPagesTests(unittest.TestCase):
             'sample.pdf': ['', 'x' * 300, 'x' * 301],
         })
 
-        with mock.patch.object(mark_files_v2, 'pyMupdfClient', client):
-            pages = mark_files_v2.get_unprocessed_pages(
+        with mock.patch.object(mark_files, 'pyMupdfClient', client):
+            pages = mark_files.get_unprocessed_pages(
                 'sample.pdf', text_threshold=300, skip_pages={1},
             )
 
@@ -118,8 +121,8 @@ class GetUnprocessedPagesTests(unittest.TestCase):
             'sample.pdf': ['', 'x' * 10, 'x' * 11],
         })
 
-        with mock.patch.object(mark_files_v2, 'pyMupdfClient', client):
-            pages = mark_files_v2.get_unprocessed_pages(
+        with mock.patch.object(mark_files, 'pyMupdfClient', client):
+            pages = mark_files.get_unprocessed_pages(
                 'sample.pdf', text_threshold=10,
             )
 
@@ -128,8 +131,8 @@ class GetUnprocessedPagesTests(unittest.TestCase):
     def test_document_is_closed(self):
         client, created = make_fake_client({'sample.pdf': ['text']})
 
-        with mock.patch.object(mark_files_v2, 'pyMupdfClient', client):
-            mark_files_v2.get_unprocessed_pages('sample.pdf')
+        with mock.patch.object(mark_files, 'pyMupdfClient', client):
+            mark_files.get_unprocessed_pages('sample.pdf')
 
         self.assertTrue(created[0].closed)
 
@@ -139,9 +142,9 @@ class GetUnprocessedPagesTests(unittest.TestCase):
 
         client = types.SimpleNamespace(Document=broken_document)
 
-        with mock.patch.object(mark_files_v2, 'pyMupdfClient', client):
+        with mock.patch.object(mark_files, 'pyMupdfClient', client):
             with self.assertRaises(RuntimeError):
-                mark_files_v2.get_unprocessed_pages('broken.pdf')
+                mark_files.get_unprocessed_pages('broken.pdf')
 
 
 class MainTests(unittest.TestCase):
@@ -168,16 +171,16 @@ class MainTests(unittest.TestCase):
             })
 
             argv = [
-                'mark_files_v2.py',
+                'mark_files.py',
                 '-d', str(pdf_dir),
                 '-r', str(registry_path),
                 '-t', '5',
                 '-s', str(skip_path),
             ]
 
-            with mock.patch.object(mark_files_v2, 'pyMupdfClient', client):
+            with mock.patch.object(mark_files, 'pyMupdfClient', client):
                 with mock.patch.object(sys, 'argv', argv):
-                    returned = mark_files_v2.main()
+                    returned = mark_files.main()
 
             written = json.loads(registry_path.read_text(encoding='utf-8'))
 
@@ -225,7 +228,7 @@ class MainTests(unittest.TestCase):
                         json.dumps({skip_key: [0]}), encoding='utf-8',
                     )
                     argv = [
-                        'mark_files_v2.py',
+                        'mark_files.py',
                         '-d', str(pdf_dir),
                         '-r', str(registry_path),
                         '-t', '5',
@@ -233,10 +236,10 @@ class MainTests(unittest.TestCase):
                     ]
 
                     with mock.patch.object(
-                        mark_files_v2, 'pyMupdfClient', client
+                        mark_files, 'pyMupdfClient', client
                     ):
                         with mock.patch.object(sys, 'argv', argv):
-                            mark_files_v2.main()
+                            mark_files.main()
 
                     written = json.loads(
                         registry_path.read_text(encoding='utf-8')
@@ -257,13 +260,13 @@ class MainTests(unittest.TestCase):
             registry_path = root / 'registry.json'
 
             argv = [
-                'mark_files_v2.py',
+                'mark_files.py',
                 '-d', str(empty_dir),
                 '-r', str(registry_path),
             ]
 
             with mock.patch.object(sys, 'argv', argv):
-                returned = mark_files_v2.main()
+                returned = mark_files.main()
 
             self.assertEqual(returned, [])
             self.assertFalse(registry_path.exists())

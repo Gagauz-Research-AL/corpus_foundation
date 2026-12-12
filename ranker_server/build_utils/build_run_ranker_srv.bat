@@ -5,14 +5,13 @@ echo "docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foun
 docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/ranker_server/ranker_server.py ./../
 docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/ranker_server/ranker_server_test.py ./../ranker_server_files/
 docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/ranker_server/ranker_server_files/ ./../
-docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/ranker_server/tagger_files ./../
 docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/ranker_server/tests ./../
 
 echo "docker cp opencode:workspace/corpus_foundation/labelstudio_export.py ./../"
 
 cd..
-python ../initial_etl_raw_corpus/labelstudio_export_v2.py --input ../initial_etl_raw_corpus/deromanised_corpus_v2.json --output ../initial_etl_raw_corpus/labelstudio_import_v2.json
-copy ..\initial_etl_raw_corpus\labelstudio_import_v2.json  deps/labelstudio_import_v2.json
+python ../initial_etl_raw_corpus/labelstudio_export.py --input ../initial_etl_raw_corpus/deromanised_corpus.json --output ../initial_etl_raw_corpus/labelstudio_import.json
+copy ..\initial_etl_raw_corpus\labelstudio_import.json  deps/labelstudio_import.json
 
 cd build_utils
 

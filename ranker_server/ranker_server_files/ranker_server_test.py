@@ -11,7 +11,7 @@ from ranker_server_files.background import (
 )
 from ranker_server_files.dispatch import get_next_batch
 from ranker_server_files.project import ProjectRegistry, project_registry
-from tagger_files.utils import extract_words, strip_tags
+from ranker_server_files.nlp.utils import extract_words
 
 SOURCE_IMPORT = "labelstudio_import.json"
 
@@ -76,7 +76,7 @@ def main():
         assert len(batch) == BATCH_PER_ROUND
 
         top = batch[0]
-        top_text = strip_tags(project._sentences[top["idx"]]["text"])
+        top_text = project._sentences[top["idx"]]["text"]
         snapshots.append({
             "round": round_nr,
             "idx": top["idx"],

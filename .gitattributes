@@ -1,0 +1,27 @@
+# Normalize text files. Git always stores LF in the index.
+* text=auto
+
+# Windows-facing files: CRLF on checkout.
+*.md text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Linux/Docker and data files: keep LF so scripts and exact character
+# whitelists are not altered by checkout conversion.
+*.sh text eol=lf
+Dockerfile* text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.txt text eol=lf
+*.vocab text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Binary files must never be converted.
+*.model -text
+*.bin -text
+*.arpa -text
+*.pdf -text
+*.sqlite3 -text

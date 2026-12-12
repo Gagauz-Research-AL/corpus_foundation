@@ -19,11 +19,11 @@ _USER = {"user_id": "user-annotator", "username": "annotator"}
 
 # The ranker modules import the model stack (kenlm/morfessor/sentencepiece) and
 # Flask/SDK at import time, so provide light stand-ins when those optional
-# runtime packages are absent. Same approach as tests/test_ranker_server_v2.py.
+# runtime packages are absent. Same approach as tests/test_ranker_server.py.
 try:
-    import tagger_files.trainer  # noqa: F401
+    import ranker_server_files.nlp.trainer  # noqa: F401
 except Exception:
-    _trainer_stub = types.ModuleType("tagger_files.trainer")
+    _trainer_stub = types.ModuleType("ranker_server_files.nlp.trainer")
 
     class _SentenceTrainer:
         def __init__(self, *args, **kwargs):
@@ -33,7 +33,7 @@ except Exception:
             return {}
 
     _trainer_stub.SentenceTrainer = _SentenceTrainer
-    sys.modules["tagger_files.trainer"] = _trainer_stub
+    sys.modules["ranker_server_files.nlp.trainer"] = _trainer_stub
 
 try:
     import flask
@@ -276,7 +276,7 @@ class EndToEndAlignmentTests(unittest.TestCase):
         return project, registry
 
     def test_end_to_end_alignment(self):
-        # 1. Build a synthetic v2 task.
+        # 1. Build a synthetic task.
         task = make_task()
         task_tags = task["data"]["tags"]
 

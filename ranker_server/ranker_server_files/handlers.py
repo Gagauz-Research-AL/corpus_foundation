@@ -20,8 +20,8 @@ from ranker_server_files.manual_corpus import (
 )
 from ranker_server_files.project import project_registry
 from ranker_server_files.tag_candidates import deromanise
-from tagger_files.scorer import tokenize, tokenize_morph
-from tagger_files.utils import (
+from ranker_server_files.nlp.scorer import tokenize, tokenize_morph
+from ranker_server_files.nlp.utils import (
     MORFESSOR_NUMBER_PLACEHOLDER,
     SPM_NUMBER_PLACEHOLDER,
     normalize_lm_text,

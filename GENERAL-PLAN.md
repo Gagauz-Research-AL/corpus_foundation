@@ -72,7 +72,9 @@ tests, and all Node logic tests pass. Remaining work is the downstream backlog:
 the bank-distribution follow-up noted by §58 and the local text-tagger
 authentication in §20. §61 (planned on 2026-12-11) removes the manual-corpus
 buffered mode and its unused environment variables; it does not change
-`new-word`. §29 and §32 are implemented by §56. §30's memory-only
+`new-word`. §62 (completed on 2026-12-12) removed the legacy tagger CLI and the
+V1/XML pipeline, relocated the live NLP modules, and renamed the V2
+scripts/outputs to unversioned names. §29 and §32 are implemented by §56. §30's memory-only
 retrain marker is accepted residual risk because small batches make restart
 retraining cheap. §57 (directory composition refactor) is committed in parent
 `0946b9f` on 2026-12-05; the docs use the split ETL/ranker layout, and
@@ -88,7 +90,9 @@ into the ETL directories manually; replacing that manual step is the remaining
 This file is the permanent progress ledger.
 
 Mission:
-- Refactor the corpus pipeline in this repository into new `_v2` scripts.
+- Maintain the corpus pipeline in this repository as one unversioned pipeline.
+  Update (completed, §62): the `_v2` names are gone, V1 is removed, and the V2
+  implementation is the unversioned pipeline.
 - Keep each stage self-contained (no shared code module).
 - Replace inline XML tags with plain text + explicit `tags` metadata.
 - Preserve current behavior except where this document explicitly says otherwise.
@@ -97,13 +101,20 @@ Mission:
 Hard constraints:
 - Target repo: `/workspace/corpus_foundation_2/corpus_foundation`.
 - Do not modify `/workspace/text-tagger`.
-- Do not modify `tagger.py`, `ranker_server/tagger_files/*`, or `ranker_server*`.
+- Do not resurrect `tagger.py` or `ranker_server/tagger_files/*`; §62 explicitly
+  removed them. Live NLP modules now live under
+  `ranker_server/ranker_server_files/nlp/`.
 - Do not modify Docker files (`initial_etl_raw_corpus/build_utils/Docker.ingest`,
   `ranker_server/ranker_server_files/Dockerfile.ranker`,
   `ranker_server/ranker_server_files/Docker-compose.ranker`) unless the human
-  explicitly asks.
+  explicitly asks; §62 is that explicit request for the listed files.
 - Do not commit to git unless the human explicitly asks.
 - Do not reformat or modernize unrelated code.
+- Windows-compatible text hygiene is required: do not introduce NBSP, BOM,
+  zero-width characters, Unicode line/paragraph separators, mixed line endings,
+  trailing whitespace, or missing final newlines in normal source/docs files.
+  Git stores LF; Markdown and Windows batch files check out as CRLF via
+  `.gitattributes`; shell, Docker, and exact character/data files stay LF.
 - Implement one stage at a time and verify before moving on (Section 14).
 - If something is marked OPEN, ask the human; do not guess.
 - If this document conflicts with current behavior, the document wins only where
@@ -114,22 +125,24 @@ Repository paths:
 - Config: `initial_etl_raw_corpus/extract_text_files/`, `initial_etl_raw_corpus/dehyphenise_files/`.
 - Artifacts are regenerated from the source PDFs; use the commands in Section 13.
 
-Repository layout after `0946b9f`:
+Repository layout after §62:
 - `raw_pdfs/` — source PDFs.
-- `initial_etl_raw_corpus/` — all ETL scripts, config, generated artifacts, and
-  ingestion build files under `initial_etl_raw_corpus/build_utils/`.
+- `initial_etl_raw_corpus/` — the unversioned ETL scripts, config, generated
+  artifacts, and ingestion build files under
+  `initial_etl_raw_corpus/build_utils/`.
 - `ranker_server/` — `ranker_server/ranker_server.py`,
-  `ranker_server/ranker_server_files/`, `ranker_server/tagger_files/`,
+  `ranker_server/ranker_server_files/` (including `nlp/`),
   `ranker_server/lm_validator/`, `ranker_server/tests/`, and ranker build files
   under `ranker_server/build_utils/`.
 - `exploratory_scripts/` — standalone statistical and model-training tools.
-- `tagger.py`, `utils.py`, and repository-level docs stay at the repository root.
+- Repository-level docs stay at the repository root. `tagger.py`, root
+  `utils.py`, and the V1 ETL scripts were removed by §62.
 - External `/workspace/text-tagger` and `/workspace/corpus_foundation` paths are
   not part of this layout and remain unchanged.
 
 ## 1. Current state and context
 
-Current pipeline (v2):
+Historical pipeline names (pre-§62; current names are unversioned):
 
 ```
 raw_pdfs
@@ -191,9 +204,15 @@ Historical repo comparison (already decided):
 | `tagger.py`, `ranker_server/tagger_files/*`, `ranker_server*` | Out of scope; do not touch. |
 | `/workspace/text-tagger` | Out of scope; do not touch. |
 
-Docker files are off-limits unless explicitly requested. The
+Update (completed, §62): the V1 "Keep" rows and the `tagger.py`/`tagger_files`
+"out of scope" rows above are superseded. See §62 for the completed deletion,
+relocation, and rename.
+
+Docker files are off-limits unless explicitly requested; §62 is the explicit
+request for the Docker/build files listed there. The
 `initial_etl_raw_corpus/build_utils/Docker.ingest` reference was already updated
-to `initial_etl_raw_corpus/mark_files.py`; do not make further Docker edits.
+to `initial_etl_raw_corpus/mark_files.py` in the historical V2 work; §62 updates
+it again for the unversioned names.
 
 Do not create `utils_v2.py`, `corpus_meta_v2.py`, or `dehyphenise_util_v2.py`.
 Small helpers are duplicated inside each stage on purpose.
@@ -1182,8 +1201,10 @@ Stage 5:
 - Do not modify `/workspace/text-tagger`.
 - Do not add tag-type conversion logic to text-tagger. Text-tagger may edit spans
   and manual tags, but ranker-server owns all auto-tag normalization.
-- Do not modify `tagger.py`, `ranker_server/tagger_files/*`, `ranker_server*`.
-- Do not add shared modules (`utils_v2.py`, `corpus_meta_v2.py`, etc.).
+- Do not modify `tagger.py`, `ranker_server/tagger_files/*`, `ranker_server*`
+  except for the §62 cleanup.
+- Do not add shared modules (`utils_v2.py`, `corpus_meta_v2.py`, etc.); §62
+  relocates the existing NLP package to `ranker_server_files/nlp/` instead.
 - Do not reformat unrelated code.
 - Do not change `initial_etl_raw_corpus/extract_text_files/transformations.txt` behavior.
 - Do not add NFC/invisible/dash/quote/ligature normalization in Stage 2.
@@ -1191,7 +1212,8 @@ Stage 5:
 - Do not update `dehyphenised_auto` in Stage 4.
 - Do not add `candidate` to pending tags (`hyphenised`, `romanism`).
 - Do not introduce XML tags in `text`.
-- Do not modify Docker files unless explicitly asked.
+- Do not modify Docker files unless explicitly asked; §62 is that explicit
+  request for the Docker/build files listed there.
 - Do not commit to git unless asked.
 
 ## 17. Reporting protocol for the next session
@@ -1898,8 +1920,7 @@ Status: §22.1, §22.2, and §22.3 are implemented.
      and `total_sentences`; `relative_path` flows from Stage 2 through Stage 5
      task data.
    - The legacy `index`, `before`, and `tagged` fields are removed and are not
-     read. `tagger.py` still writes them and is documented as legacy /
-     non-interoperable.
+     read. `tagger.py` is removed in §62 (completed); no legacy writer remains.
    - The text-tagger backlog schema is unchanged; the ranker accepts its task
      `data` as-is.
    - Tests cover approve, reject, source fields, `relative_path`, and ignoring
@@ -3063,7 +3084,7 @@ Decisions:
   immediate SQLite writes become the only mode.
 - No plain `/export`; export is project-scoped.
 - Text-tagger hardcodes its project ID to `1` for export.
-- Legacy `tagger.py` remains a later follow-up.
+- Legacy `tagger.py` is removed in §62 (completed).
 
 Schema:
 
@@ -4580,3 +4601,145 @@ Acceptance:
 - Failed persistence returns 400/500 NACK and leaves memory/caches untouched.
 - Restart loads approved entries from SQLite; export output is unchanged.
 - Dockerfile no longer sets the dead flush interval.
+
+
+## 62. Remove legacy tagger/XML and make the pipeline unversioned (completed)
+
+Status: implemented and verified on 2026-12-12.
+
+Goal:
+- Remove the legacy terminal tagger CLI and the complete V1 ETL/XML pipeline.
+- Keep the metadata-based V2 implementation and make it the only pipeline.
+- Rename all V2 scripts, tests, and output JSON files to unversioned names.
+- Relocate the still-used NLP modules out of `ranker_server/tagger_files/`.
+- Remove ranker-side XML stripping and all `<candidate>`/`<hyphenated>`/
+  `<romanism>`/`<unknown>` test cases.
+- Keep number-normalization placeholders `数` and `<|number|>`; they are not XML.
+
+Decisions:
+- Delete `tagger.py`.
+- Delete the V1 scripts and helpers:
+  - `initial_etl_raw_corpus/mark_files.py`
+  - `initial_etl_raw_corpus/extract_text.py`
+  - `initial_etl_raw_corpus/dehyphenise.py`
+  - `initial_etl_raw_corpus/deromanise.py`
+  - `initial_etl_raw_corpus/labelstudio_export.py`
+  - `initial_etl_raw_corpus/dehyphenise_util.py`
+  - root `utils.py`
+- Move the live NLP package to
+  `ranker_server/ranker_server_files/nlp/`:
+  - `scorer.py`
+  - `sentence_ranker.py`
+  - `sentence_splitter.py`
+  - `trainer.py`
+  - `utils.py`
+- Delete `ranker_server/tagger_files/`, including its ignored local model
+  artifacts and `.gitignore`.
+- Change `SentenceRanker.models_dir` default from `"tagger_files"` to `"models"`.
+- Remove `TAG_RE`, `strip_tags`, and every XML-stripping call in the ranker.
+- Keep rejecting legacy `data.underlines`/word-only tags with
+  `MalformedTagError`; that rejects V1 payloads rather than supporting them.
+- Keep the Label Studio UI XML config; it is not corpus XML.
+- Delete root `tests/`; `ranker_server/tests/` is the canonical suite.
+- Delete or regenerate `exploratory_scripts/occurences.txt`; it currently has
+  9,370 legacy XML-tag lines.
+- Active docs describe one unversioned pipeline. Historical sections in this
+  file may retain old `_v2` names and are marked as historical.
+
+Script renames (delete V1 first):
+
+| Current | New |
+|---|---|
+| `initial_etl_raw_corpus/mark_files_v2.py` | `initial_etl_raw_corpus/mark_files.py` |
+| `initial_etl_raw_corpus/extract_text_v2.py` | `initial_etl_raw_corpus/extract_text.py` |
+| `initial_etl_raw_corpus/dehyphenise_v2.py` | `initial_etl_raw_corpus/dehyphenise.py` |
+| `initial_etl_raw_corpus/deromanise_v2.py` | `initial_etl_raw_corpus/deromanise.py` |
+| `initial_etl_raw_corpus/labelstudio_export_v2.py` | `initial_etl_raw_corpus/labelstudio_export.py` |
+
+Test renames:
+
+| Current | New |
+|---|---|
+| `ranker_server/tests/test_mark_files_v2.py` | `ranker_server/tests/test_mark_files.py` |
+| `ranker_server/tests/test_extract_text_v2.py` | `ranker_server/tests/test_extract_text.py` |
+| `ranker_server/tests/test_dehyphenise_v2.py` | `ranker_server/tests/test_dehyphenise.py` |
+| `ranker_server/tests/test_deromanise_v2.py` | `ranker_server/tests/test_deromanise.py` |
+| `ranker_server/tests/test_labelstudio_export_v2.py` | `ranker_server/tests/test_labelstudio_export.py` |
+| `ranker_server/tests/test_pipeline_v2.py` | `ranker_server/tests/test_pipeline.py` |
+| `ranker_server/tests/test_ranker_server_v2.py` | `ranker_server/tests/test_ranker_server.py` |
+
+Output renames:
+
+| Current | New |
+|---|---|
+| `raw_corpus_v2.json` | `raw_corpus.json` |
+| `dehyphenised_corpus_v2.json` | `dehyphenised_corpus.json` |
+| `dehyphenised_failed_v2.json` | `dehyphenised_failed.json` |
+| `deromanised_corpus_v2.json` | `deromanised_corpus.json` |
+| `labelstudio_import_v2.json` | `labelstudio_import.json` |
+| `registry.json` | unchanged |
+
+Also rename `ranker_server/deps/labelstudio_import_v2.json` to
+`ranker_server/deps/labelstudio_import.json`.
+
+Collision-safe order:
+1. Archive old V1 local outputs to
+   `/tmp/opencode/corpus_foundation_legacy_v1_outputs_<timestamp>/`, including
+   `initial_etl_raw_corpus/{raw_corpus,dehyphenised_corpus,dehyphenised_failed,deromanised_corpus,labelstudio_import}.json`
+   and the old `initial_etl_raw_corpus/build_utils/output/` directory.
+2. Delete the V1 scripts/helpers and root `tests/`.
+3. Move the live NLP modules into `ranker_server_files/nlp/`.
+4. Rename the V2 scripts, tests, and generated outputs.
+5. Update imports, Docker/build scripts, tests, and docs.
+
+Build/import updates:
+- `initial_etl_raw_corpus/build_utils/Docker.ingest`
+- `initial_etl_raw_corpus/build_utils/run_all_scripts.sh`
+- `ranker_server/build_utils/build_run_ranker_srv.bat`
+- `ranker_server/ranker_server_files/Dockerfile.ranker` (remove `COPY tagger_files/`;
+  copy `deps/labelstudio_import.json` from the `ranker_server/` build context)
+- ranker imports in `project.py`, `dispatch.py`, `handlers.py`,
+  `manual_corpus.py`, both `ranker_server_test.py` copies, and canonical tests
+- `.gitignore` tagger-file rules
+
+XML cleanup:
+- Remove `<candidate>` handling from `exploratory_scripts/count_word_occurrences.py`,
+  `n_gram_util.py`, and `sentence_piece_model.py`.
+- Remove the `<candidate>` cases that existed only to test XML stripping.
+- Keep number-normalization tests for `数` and `<|number|>`.
+
+Tests:
+- Delete root `tests/`.
+- Update canonical test imports, trainer stubs, subprocess script names, fixture
+  source labels, and trainer paths.
+- Run:
+  `cd ranker_server && python3 -B -m unittest discover -s tests -p 'test_*.py'`
+- Run:
+  `cd ranker_server && python3 -B -m unittest tests.test_ranker_server tests.test_e2e_alignment`
+
+Acceptance:
+- No active references to `tagger.py`, `tagger_files`, `strip_tags`, `TAG_RE`,
+  `_v2.py`, or `_v2.json`.
+- No active XML corpus-tag handling or tests.
+- `数` and `<|number|>` remain functional and tested.
+- Old V1 outputs are preserved only in the `/tmp` archive.
+- The unversioned pipeline produces `registry.json`, `raw_corpus.json`,
+  `dehyphenised_corpus.json`, `dehyphenised_failed.json`,
+  `deromanised_corpus.json`, and `labelstudio_import.json`.
+- No commit or push unless explicitly requested.
+
+Completion (2026-12-12):
+- Archived V1 outputs and the original `tagger_files/` under `/tmp/opencode/`.
+- Removed V1 scripts/helpers, root `tests/`, `tagger.py`, root `utils.py`, and
+  the legacy occurrences output.
+- Relocated live NLP modules to `ranker_server/ranker_server_files/nlp/` and
+  removed `ranker_server/tagger_files/`.
+- Renamed V2 scripts/tests/outputs/deps, updated imports/defaults/build files,
+  and updated active docs.
+- `ranker_server/tests` passes: 288 tests, 1 skipped.
+- Acceptance grep, `py_compile`, and `git diff --check` pass.
+- No commit or push was made.
+
+### 63 cloud compute/resource optimisation
+- Need to think analyze and implement optimisations to how could we minimise data transfers, vRAM and vCPU utilisation
+- Think of option to make ranker_server into a dual use, a proxy and master mode, where master can be run on premises and be cheaper, whilst the cloud hosted just consumes/copies data from the master(on premises).

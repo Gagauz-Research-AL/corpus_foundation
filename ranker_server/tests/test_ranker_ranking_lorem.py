@@ -14,9 +14,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from ranker_server_files import background
-from tagger_files.scorer import SentenceScorer, tokenize_morph
-from tagger_files.sentence_splitter import _split_sentences
-from tagger_files.utils import extract_words, normalize_lm_text
+from ranker_server_files.nlp.scorer import SentenceScorer, tokenize_morph
+from ranker_server_files.nlp.sentence_splitter import _split_sentences
+from ranker_server_files.nlp.utils import extract_words, normalize_lm_text
 
 try:
     import morfessor as _morfessor

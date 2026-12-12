@@ -3,14 +3,13 @@ import math
 import os
 from collections import Counter, defaultdict
 
-from tagger_files.utils import (
+from ranker_server_files.nlp.utils import (
     ATOMIC_LM_TOKENS,
     MORFESSOR_NUMBER_PLACEHOLDER,
     SPM_NUMBER_PLACEHOLDER,
     extract_words,
     is_numeric_token,
     normalize_lm_text,
-    strip_tags,
 )
 
 
@@ -56,7 +55,7 @@ class SentenceScorer:
     def score_sentence_details(self, text, known_words_set, use_perplexity,
                                klm_morph, morfessor, tokenizer="morph",
                                sp=None, klm=None):
-        clean = strip_tags(text)
+        clean = text
         words = extract_words(clean)
         novelty = len(words - known_words_set)
         details = {
@@ -142,7 +141,7 @@ class SentenceScorer:
 
     def compute_morph_scores(self, candidates, sentences, klm_morph, morfessor):
         for c in candidates:
-            text = strip_tags(sentences[c["idx"]]["text"])
+            text = sentences[c["idx"]]["text"]
             score, new_roots, new_morphs, tokenized = self.score_sentence_morph(text, morfessor)
             morph_perp = klm_morph.perplexity(tokenized)
             c["morph_novelty"] = score

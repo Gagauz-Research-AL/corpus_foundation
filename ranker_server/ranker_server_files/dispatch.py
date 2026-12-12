@@ -2,14 +2,13 @@ import logging
 import re
 import threading
 
-from tagger_files.scorer import novelty_fallback_score
-from tagger_files.utils import (
+from ranker_server_files.nlp.scorer import novelty_fallback_score
+from ranker_server_files.nlp.utils import (
     ATOMIC_LM_TOKENS,
     _looks_like_url_or_code,
     _split_outer_punctuation,
     extract_words,
     is_numeric_token,
-    strip_tags,
 )
 
 from ranker_server_files.config import DEFAULT_BATCH_SIZE
@@ -124,7 +123,7 @@ def _select_batch(project, batch_size, pending):
         idx = sentence["index"]
         if idx not in pending or idx in selected:
             continue
-        words = extract_words(strip_tags(sentence.get("text", "")))
+        words = extract_words(sentence.get("text", ""))
         novelty = len(words - known_words)
         candidates.append({
             "idx": idx,

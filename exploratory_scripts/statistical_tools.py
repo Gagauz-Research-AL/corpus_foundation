@@ -15,13 +15,13 @@ def analyze_sentence_tokens(sentence, sentence_piece) -> dict:
 
     # The result is [([pieces], total_log_prob)]
     batch_pieces, seq_log_prob = batch_results[0]
-    
+
     tokens = []
     for piece in batch_pieces:
         # Get the independent probability of this piece (P(piece))
         res = sentence_piece.sample_encode_and_score_as_pieces(piece)
         log_prob = res[0][1] if res else 0.0
-        
+
         safe_log = max(-700, min(700, log_prob))
         prob = math.exp(safe_log)
 
@@ -34,7 +34,7 @@ def analyze_sentence_tokens(sentence, sentence_piece) -> dict:
         })
 
     probs = [t['prob'] for t in tokens]
-    
+
     # Only the true_sequence_probability is mathematically contextual
     aggregated = {
         'mean_independent_prob': round(sum(probs) / len(probs), 6) if probs else 0.0,
@@ -86,7 +86,7 @@ def test():
     try:
         sentence = _get_user_input()
         result = analyze_sentence_tokens(sentence, sp)
-        
+
         print("\n" + "="*60 + "\n=== ANALYSIS RESULTS\n" + "="*60)
         print(output_summary(sentence, sp))
         print("\n" + "="*60 + "\n=== JSON OUTPUT\n" + "="*60)

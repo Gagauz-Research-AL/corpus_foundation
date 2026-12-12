@@ -1,5 +1,5 @@
 {
-  "source": "labelstudio_import_v2.json",
+  "source": "labelstudio_import.json",
   "selection": "first 200 from run_experiment.select_source_items(200): numeric tokens stripped, min 6 words, deduplicated; source indices 207, 225, and 251 removed from eval",
   "source_indices": [
     0,

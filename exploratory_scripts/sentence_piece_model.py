@@ -6,16 +6,13 @@ import re
 
 # Build corpus with proper sentence splitting
 corpus_lines = []
-candidate_pattern = re.compile(r'<candidate>.*?</candidate>')
 
 def _read_raw_corpus():
     with open("deromanised_corpus.json", "r", encoding='utf-8') as file:
         js_data = json.load(file)
         for file_entry in js_data["files"]:
             for page in file_entry["pages"]:
-                # Remove candidate tags from text
-                text = re.sub(candidate_pattern, '', page["text"])
-                text = text.strip()
+                text = page["text"].strip()
 
                 if not text:
                     continue
@@ -72,17 +69,17 @@ create_model(corpus_file_name)
 
 def _test():
   sp = spm.SentencePieceProcessor(model_file='gagauz_slm_root.model')
-  
+
   # Test a list of related words
   # test_words = ["șkolalar", "șkoladan", "șkolaya", "șkolalarımızdan", "tutunmaa", "tutunları"]
   #
   # for word in test_words:
   #     print(f"{word} -> {sp.encode_as_pieces(word)}")
-  
+
   while True:
       print("pls enter word or sentence:")
       input_str = input()
-  
+
       for word in input_str.split():
           clean_word = word.encode('utf-8', 'surrogateescape').decode('utf-8', 'ignore')
           print(f"[introduced | {repr(clean_word)}]")
