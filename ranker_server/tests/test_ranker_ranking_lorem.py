@@ -1,4 +1,5 @@
 import json
+import os
 import random
 import re
 import subprocess
@@ -16,6 +17,10 @@ if str(REPO_ROOT) not in sys.path:
 TEST_DIR = Path(__file__).resolve().parent
 if str(TEST_DIR) not in sys.path:
     sys.path.insert(0, str(TEST_DIR))
+
+os.environ.setdefault(
+    "LABEL_STUDIO_URL", "http://text-tagger.test:8081",
+)
 
 from ranker_server_files import background
 from ranker_server_files.nlp.scorer import SentenceScorer, tokenize_morph

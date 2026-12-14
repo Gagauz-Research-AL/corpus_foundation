@@ -2386,7 +2386,9 @@ Implementation:
 ## 37. Text-tagger: reject approved items and strict webhook NACK (implemented)
 
 Status: implemented in text-tagger commit `ffebaa1` on 2026-11-26; automated checks
-pass, and the user confirmed the behavior on 2026-11-27.
+pass, and the user confirmed the behavior on 2026-11-27. §65 is planned only and
+is not approved for implementation; until it is approved, this strict-NACK
+behavior remains authoritative, including for ranker-unavailable cases.
 
 Requirements:
 - Allow Reject for approved items; only skipped items must be reopened first.
@@ -4525,7 +4527,56 @@ and a documented recovery story for failed startup training.
 
 
 ### 60 Vulnerabilities
-- Need to check for common vulnerabilities like SQL injection vulnerability (solution: all SQL queries must use parametrised queries)
+Status: implemented locally on 2026-12-13; compose/deployment runtime verification pending on Windows.
+
+Scope:
+- text-tagger is the primary security surface because it is publicly reachable.
+- ranker-server is defense-in-depth: the compose/deployment path should keep it
+  on the internal Docker network and not publish `9090`; the local RUN path is
+  the documented §64 exception.
+- Keep `/debug/<project_id>` as an internal development aid. Do not add auth,
+  proxy, or a regression test for it; the deployment boundary is the control.
+- Audit command construction and SQL parameterization; do not add a retry loop
+  around ranker `/setup`.
+
+Findings:
+- `text-tagger/docker-compose.yml` published host port `8081`; the committed
+  compose file must expose it only to `gagauz-net`.
+- `ranker_server/ranker_server_files/Docker-compose.ranker` published host port
+  `9090`; the committed compose file must use `expose` only.
+- `/debug/<int:project_id>` returns config details, initializes the Label Studio
+  SDK, lists tasks, and uploads a dummy task. It is unauthenticated, so it must
+  remain unreachable from the host.
+- `ranker_server/ranker_server_files/project.py` joined an unvalidated
+  `project_name` into `RANKER_PROJECTS_DIR`. Added a strict path-component
+  validator and a Flask 400 handler for `InvalidProjectName`.
+- `ranker_server/ranker_server_files/nlp/trainer.py` used `shell=True` only to
+  implement `<`/`>` redirection for `lmplz`; replaced it with an argument list
+  plus explicit file handles.
+- text-tagger's HTTP server does not call `subprocess` or `os.system`. Its SQL
+  queries use placeholders; the only f-string SQL is an internal integer
+  `PRAGMA busy_timeout` in `proper_name_bank.py`.
+
+Completion (2026-12-13):
+- Added project-name validation and a Flask 400 handler.
+- Removed `shell=True` from both KenLM `lmplz` calls.
+- Audited SQL: data-bearing queries use placeholders; dispatch statuses are
+  allowlisted before placeholder construction; the integer `PRAGMA busy_timeout`
+  remains non-bindable by SQLite.
+- Added a regression test that rejects an injected dispatch status before SQL.
+- Rewrote both compose files so only text-tagger `8080` is published.
+- Full suite: 287 tests, 0 skipped, OK.
+- Compose/deployment Docker runtime verification is pending on Windows.
+
+Acceptance:
+- Compose/deployment: only text-tagger host port `8080` is published; the local
+  RUN path is the documented §64 exception.
+- Compose/deployment: `8081` and `9090` are reachable only from containers on
+  `gagauz-net`.
+- Invalid project names are rejected before path construction or filesystem use.
+- No `shell=True` remains in ranker command execution.
+- Existing tests pass; add focused tests for project-name validation.
+- No commit or push unless explicitly requested.
 
 
 ## 61. Ranker-server: remove manual-corpus buffered mode (completed)
@@ -4720,7 +4771,7 @@ Collision-safe order:
 Build/import updates:
 - `initial_etl_raw_corpus/build_utils/Docker.ingest`
 - `initial_etl_raw_corpus/build_utils/run_all_scripts.sh`
-- `ranker_server/build_utils/build_run_ranker_srv.bat`
+- `ranker_server/build_utils/RUN.bat`
 - `ranker_server/ranker_server_files/Dockerfile.ranker` (remove `COPY tagger_files/`;
   copy `deps/labelstudio_import.json` from the `ranker_server/` build context)
 - ranker imports in `project.py`, `dispatch.py`, `handlers.py`,
@@ -4768,3 +4819,95 @@ Completion (2026-12-12):
 ### 63 cloud compute/resource optimisation
 - Need to think analyze and implement optimisations to how could we minimise data transfers, vRAM and vCPU utilisation
 - Think of option to make ranker_server into a dual use, a proxy and master mode, where master can be run on premises and be cheaper, whilst the cloud hosted just consumes/copies data from the master(on premises).
+
+### 64 Local-dev Docker orchestration (implemented locally)
+
+Status: implemented locally on 2026-12-13; run-verified on Windows on 2026-12-14.
+
+Goal:
+- Make each repository's `RUN.bat` the primary local-development entry point.
+- Keep both compose files as deployment references, consistent with `RUN.bat`.
+- Publish text-tagger `8080`/`8081` and ranker `9090` for the independent-container RUN path.
+- Remove environment-specific `docker cp` lines from tracked scripts.
+
+Decisions:
+- RUN path starts `text-tagger` and `gagauz-ranker` as independent containers.
+- Volumes `text-tagger-data` and `ranker_projects`.
+- text-tagger reaches the ranker at `http://host.docker.internal:9090`.
+- ranker reaches text-tagger at `http://host.docker.internal:8081`.
+- RUN path publishes text-tagger `8080`/`8081` and ranker `9090`.
+- Move the commented Label Studio block into `text-tagger/docker-compose.yml`;
+  it shares host port `8080` with the built-in UI, so they are mutually
+  exclusive.
+- Use untracked `.env` files; keep `.env.template` committed.
+- Keep machine-specific copies in ignored `pre_run.local.bat`; commit
+  `pre_run.bat.template` sample.
+- No startup retry loop. Ranker `/setup` remains best-effort and must not make
+  text-tagger fail.
+
+Completion (2026-12-13):
+- Renamed the corpus helpers to `RUN.bat` while preserving their original
+  build/run flows.
+- Added optional `pre_run.local.bat` hooks and `pre_run.bat.template` samples
+  for corpus scripts.
+- Rewrote `text-tagger/RUN.bat` to start a plain container and publish
+  `8080`/`8081`.
+- Changed `ranker_server/build_utils/RUN.bat` to start a plain container instead
+  of Docker Compose, publishing `9090`.
+- Both RUN scripts use `host.docker.internal` for cross-container calls.
+- Compose files remain as separate deployment references.
+- Updated env templates, gitignores, and READMEs.
+- `RANKER_SERVER_URL` and `LABEL_STUDIO_URL` are required with no code fallback.
+- Corpus suite: 287 tests, 0 skipped, OK; text-tagger suite: 118 tests, OK;
+  Node logic tests: all passed.
+- Docker runtime verified on Windows on 2026-12-14.
+
+Acceptance:
+- `ranker_server/build_utils/RUN.bat`,
+  `initial_etl_raw_corpus/build_utils/RUN.bat`, and `text-tagger/RUN.bat` work.
+- `docker ps` shows `8080`, `8081`, and `9090` published by the RUN path.
+- The RUN path does not require `gagauz-net`.
+- Both RUN scripts use `host.docker.internal` for cross-container calls.
+- README files document `RUN.bat`, `pre_run` hooks, ports, and env setup.
+
+## 65. Text-tagger: offline review persistence and ranker recovery (planned)
+
+Status: planned on 2026-12-14; **not implemented and not approved for
+implementation**. Do not change the database schema or runtime behavior until
+the user explicitly approves this section.
+
+Problem:
+- Ranker downtime must not stop text-tagger. Review work should remain usable
+  while the ranker is unavailable and sync later without uncontrolled cloud
+  retry cost.
+
+Proposed behavior:
+- Ranker startup `/setup` is best-effort; failure must not make text-tagger
+  exit or stop serving stored data.
+- Local review actions remain usable while the ranker is unavailable, and the
+  review data is saved temporarily so it can be sent after the ranker returns.
+- A `4xx` webhook response remains a strict NACK: the action fails, the previous
+  local status is retained, and the ranker detail is returned.
+- There is no background retry timer. A retry happens only on an explicit human
+  signal.
+- Each explicit human signal allows at most 3 delivery attempts. After those
+  attempts, stop and wait for the next human signal; this bounds ranker/cloud
+  calls during an outage.
+- Ranker webhook processing is idempotent by source identity, so replaying a
+  saved payload is safe.
+- This would supersede §37's no-buffering rule only for ranker-unavailable
+  cases. Synchronous `4xx` validation failures remain strict NACKs.
+
+Not approved yet:
+- No database schema change, migration, or new persistence table.
+- No queue/flush implementation, helper functions, env settings, or API
+  response changes.
+- No test changes describing unimplemented behavior.
+
+Acceptance for a future approved implementation:
+- With the ranker stopped, text-tagger starts and stored review work remains
+  usable.
+- Review actions are saved locally and later delivered after the ranker returns.
+- At most 3 delivery attempts occur per explicit human signal; idle time causes
+  no automatic retries.
+- `4xx` responses remain strict NACKs with no queued state.

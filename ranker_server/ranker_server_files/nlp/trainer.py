@@ -126,16 +126,27 @@ class SentenceTrainer:
         morfessor.MorfessorIO().write_binary_model_file(model_path, model)
         return model
 
+    @staticmethod
+    def _run_lmplz(tokenized_file, arpa_path):
+        lmplz_bin = os.path.join(_KENLM_BIN, "lmplz")
+        with open(tokenized_file, "r", encoding="utf-8") as stdin, open(
+            arpa_path, "w", encoding="utf-8",
+        ) as stdout:
+            subprocess.run(
+                [lmplz_bin, "-o", "3", "--discount_fallback"],
+                stdin=stdin,
+                stdout=stdout,
+                check=True,
+            )
+
     def train_klm_morph(self, tagged_texts):
         tokenized_file = self.write_tokenized_file_morph(tagged_texts, self._morfessor)
         arpa_path = os.path.join(self._models_dir, "klm_morph.arpa")
         bin_path = os.path.join(self._models_dir, "klm_morph.bin")
 
-        lmplz_bin = os.path.join(_KENLM_BIN, "lmplz")
         build_bin = os.path.join(_KENLM_BIN, "build_binary")
 
-        subprocess.run(f"{lmplz_bin} -o 3 < {tokenized_file} > {arpa_path} --discount_fallback",
-                       shell=True, check=True)
+        self._run_lmplz(tokenized_file, arpa_path)
         subprocess.run([build_bin, "-s", arpa_path, bin_path], check=True)
 
         return kenlm.Model(bin_path)
@@ -173,11 +184,9 @@ class SentenceTrainer:
         arpa_path = os.path.join(self._models_dir, "klm.arpa")
         bin_path = os.path.join(self._models_dir, "klm.bin")
 
-        lmplz_bin = os.path.join(_KENLM_BIN, "lmplz")
         build_bin = os.path.join(_KENLM_BIN, "build_binary")
 
-        subprocess.run(f"{lmplz_bin} -o 3 < {tokenized_file} > {arpa_path} --discount_fallback",
-                       shell=True, check=True)
+        self._run_lmplz(tokenized_file, arpa_path)
         subprocess.run([build_bin, "-s", arpa_path, bin_path], check=True)
 
         return kenlm.Model(bin_path)

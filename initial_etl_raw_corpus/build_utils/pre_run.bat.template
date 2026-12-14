@@ -1,0 +1,6 @@
+@echo off
+REM Copy this file to pre_run.local.bat and edit it.
+REM RUN.bat calls pre_run.local.bat before doing anything else.
+REM
+REM Example: refresh local files from a development container.
+REM docker cp your-dev-container:workspace/corpus_foundation_2/corpus_foundation/initial_etl_raw_corpus/ tmp/

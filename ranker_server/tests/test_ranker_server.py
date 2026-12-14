@@ -114,6 +114,10 @@ except Exception:
     sys.modules["label_studio_sdk"] = _sdk_stub
 
 
+os.environ.setdefault(
+    "LABEL_STUDIO_URL", "http://text-tagger.test:8081",
+)
+
 from ranker_server_files import background, config as ranker_config
 from ranker_server_files import (
     dispatch,
@@ -787,6 +791,22 @@ def _canonical_tag(text, word, tag_type, candidates=None):
         "type": tag_type,
         "candidates": [] if candidates is None else list(candidates),
     }
+
+
+class ProjectNameValidationTests(unittest.TestCase):
+    def test_accepts_safe_project_names(self):
+        self.assertEqual(project.validate_project_name("Default"), "Default")
+        self.assertEqual(project.validate_project_name("Demo-1.test"), "Demo-1.test")
+
+    def test_rejects_path_and_shell_metacharacters(self):
+        for name in ["", ".", "..", "../escape", "a/b", "a\\b", "a b", "-x", "x$y"]:
+            with self.subTest(name=name):
+                with self.assertRaises(project.InvalidProjectName):
+                    project.validate_project_name(name)
+
+    def test_project_state_rejects_unsafe_name(self):
+        with self.assertRaises(project.InvalidProjectName):
+            project.ProjectState("../escape")
 
 
 class TagCandidateTests(unittest.TestCase):
@@ -4523,6 +4543,13 @@ class DispatchTransactionRepositoryTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             repo.create_transaction([identity])
         self.assertEqual(len(repo.load_by_status(dispatch_tx.IN_PROGRESS)), 1)
+        repo.close()
+
+    def test_unknown_status_is_rejected_before_sql(self):
+        repo = dispatch_tx_sqlite.SQLiteDispatchTransactionRepository(":memory:")
+        with self.assertRaises(ValueError):
+            repo.load_by_status("success'; DROP TABLE dispatch_transactions; --")
+        self.assertEqual(repo.load_by_status(dispatch_tx.IN_PROGRESS), [])
         repo.close()
 
 

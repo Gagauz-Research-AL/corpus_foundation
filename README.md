@@ -218,45 +218,57 @@ python3 ranker_server/ranker_server.py
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LABEL_STUDIO_URL` | `http://localhost:8080` | Label Studio instance URL |
+| `LABEL_STUDIO_URL` | required | Ranker-to-text-tagger URL, normally `http://host.docker.internal:8081`; no default |
 | `LABEL_STUDIO_API_KEY` | `""` | Label Studio API key for SDK authentication |
 | `RANKER_PORT` | `9090` | Server listen port |
 | `RANKER_PROJECTS_DIR` | `ranker_projects` | Directory containing per-project config and data |
 | `RANKER_TOKENIZER` | `morph` | Scoring/training tokenizer: `morph` or `spm`; restart and retrain after changing |
 
 **Setup in Label Studio:**
-- Settings → Machine Learning → Add Model → `http://localhost:9090`
+- Settings → Machine Learning → Add Model → `http://host.docker.internal:9090`
+  when Label Studio runs in Docker
 - Captures project ID automatically from `/setup` and `/webhook` requests
+
+### Local Docker development (`ranker_server/build_utils/RUN.bat`)
+
+`RUN.bat` is the local development entry point:
+
+```bat
+copy ranker_server\ranker_server_files\.env.template ranker_server\ranker_server_files\.env
+REM fill in LABEL_STUDIO_API_KEY; LABEL_STUDIO_URL is already internal
+ranker_server\build_utils\RUN.bat
+```
+
+It runs an optional `pre_run.local.bat`, refreshes
+`labelstudio_import.json`, builds the image, and starts the `gagauz-ranker`
+container with port `9090` published to the host. text-tagger reaches it at
+`http://host.docker.internal:9090`; the ranker reaches text-tagger at
+`http://host.docker.internal:8081`. Copy `pre_run.bat.template` to
+`pre_run.local.bat` for machine-specific file copies; the local file is ignored.
 
 ### Docker container (`ranker_server/ranker_server_files/Dockerfile.ranker`)
 
-Self-contained container for the ML backend server:
+Self-contained container for the ML backend server. Compose is kept as a
+deployment reference; local development should use `RUN.bat`.
 
 ```bash
 # Build
 docker build -f ranker_server/ranker_server_files/Dockerfile.ranker -t gagauz-ranker ranker_server
 
-# Run with persisted state
+# Run with persisted state and host port 9090
 docker run -d \
-  --name ranker \
-  -v ./ranker_data:/workspace/data \
+  --name gagauz-ranker \
   -p 9090:9090 \
-  gagauz-ranker
-
-# Or with custom Label Studio URL
-docker run -d \
-  --name ranker \
-  -v ./ranker_data:/workspace/data \
-  -p 9090:9090 \
-  -e LABEL_STUDIO_URL=http://host.docker.internal:8080 \
+  --env-file ranker_server/ranker_server_files/.env \
+  -v ranker_projects:/workspace/ranker_projects \
   gagauz-ranker
 ```
 
 Container contents:
 - Python 3.11-slim base with kenlm, sentencepiece, morfessor, Flask
 - `ranker_server/ranker_server.py`, `ranker_server/ranker_server_files/` (including `nlp/`), `ranker_server/lm_validator/`
-- Mount `/workspace/data` as a volume to persist `manual_corpus.sqlite3` and the JSON export
-- Communicates with Label Studio via `LABEL_STUDIO_URL`
+- Mount `ranker_projects` at `/workspace/ranker_projects` to persist project state
+- Communicates with text-tagger via `LABEL_STUDIO_URL=http://host.docker.internal:8081`
 
 ### Shared state
 
@@ -324,7 +336,7 @@ KenLM-based language model validation:
 ## Infrastructure
 
 ### `initial_etl_raw_corpus/build_utils/Docker.ingest`
-Minimal Python 3.11 container with `PyMuPDF` for running the ETL pipeline (Stages 1-5) in isolated environments. `build.bat` copies the pipeline into a temporary directory, builds the image, runs it against mounted `raw_pdfs/`, and copies artifacts into `output/`.
+Minimal Python 3.11 container with `PyMuPDF` for running the ETL pipeline (Stages 1-5) in isolated environments. `RUN.bat` builds the image, runs it against mounted `raw_pdfs/`, and copies artifacts into `output/`. Machine-specific file refresh belongs in `pre_run.local.bat`, copied from `pre_run.bat.template`.
 
 ### `ranker_server/ranker_server_files/Dockerfile.ranker`
 Python 3.11-slim container with Flask, kenlm, sentencepiece, and morfessor for the Label Studio ML backend server. See the ML backend section for build and run instructions.

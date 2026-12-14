@@ -56,6 +56,8 @@ CMD ["python3", "/workspace/ranker_server.py"]
 
 # Usage:
 # docker build -f ranker_server_files/Dockerfile.ranker -t gagauz-ranker .
-# docker run -d --name gagauz-ranker \
-#   -v $(pwd)/ranker_projects:/workspace/ranker_projects \
-#   -p 9090:9090 gagauz-ranker
+# docker network create gagauz-net
+# docker run -d --name gagauz-ranker --network gagauz-net \
+#   --env-file ranker_server_files/.env \
+#   -v ranker_projects:/workspace/ranker_projects \
+#   gagauz-ranker

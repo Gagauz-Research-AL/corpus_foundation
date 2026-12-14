@@ -1,6 +1,4 @@
-docker cp DO-NOT-DELETE-Opencode:workspace/corpus_foundation_2/corpus_foundation/initial_etl_raw_corpus/ tmp/
-robocopy "tmp" ../ /e /xd build_utils
-powershell Remove-Item "tmp" -Force -Recurse
+if exist "%~dp0pre_run.local.bat" call "%~dp0pre_run.local.bat"
 
 docker build -t text-ingest:latest -f Docker.ingest ../../
 

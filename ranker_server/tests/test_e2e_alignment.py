@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import types
@@ -15,6 +16,10 @@ if str(TEXT_TAGGER_ROOT) not in sys.path:
     sys.path.append(str(TEXT_TAGGER_ROOT))
 
 _USER = {"user_id": "user-annotator", "username": "annotator"}
+
+os.environ.setdefault(
+    "LABEL_STUDIO_URL", "http://text-tagger.test:8081",
+)
 
 
 # The ranker modules import the model stack (kenlm/morfessor/sentencepiece) and

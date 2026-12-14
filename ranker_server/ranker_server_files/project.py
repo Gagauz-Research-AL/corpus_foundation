@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import threading
 
 from ranker_server_files.nlp.sentence_ranker import SentenceRanker
@@ -30,11 +31,23 @@ if not logger.handlers:
     logger.addHandler(logging.StreamHandler())
     logger.setLevel(logging.INFO)
 
+_PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+class InvalidProjectName(ValueError):
+    pass
+
+
+def validate_project_name(name):
+    if not isinstance(name, str) or not _PROJECT_NAME_RE.fullmatch(name):
+        raise InvalidProjectName(f"invalid project name: {name!r}")
+    return name
+
 
 class ProjectState:
     def __init__(self, name):
-        self.name = name
-        self.base = os.path.join(RANKER_PROJECTS_DIR, name)
+        self.name = validate_project_name(name)
+        self.base = os.path.join(RANKER_PROJECTS_DIR, self.name)
         self.config_path = os.path.join(self.base, "config.json")
         self.import_path = os.path.join(self.base, "import.json")
         self.manual_path = os.path.join(self.base, "manual_tagged_corpus.jsonl")
@@ -276,6 +289,7 @@ class ProjectRegistry:
         self._projects = {}
 
     def load_or_create(self, name):
+        name = validate_project_name(name)
         if name in self._projects:
             return self._projects[name]
 
@@ -396,6 +410,10 @@ class ProjectRegistry:
         if not os.path.isdir(RANKER_PROJECTS_DIR):
             return None
         for entry in os.listdir(RANKER_PROJECTS_DIR):
+            try:
+                validate_project_name(entry)
+            except InvalidProjectName:
+                continue
             project_dir = os.path.join(RANKER_PROJECTS_DIR, entry)
             config_path = os.path.join(project_dir, "config.json")
             import_path = os.path.join(project_dir, "import.json")

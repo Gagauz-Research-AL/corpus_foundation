@@ -13,7 +13,9 @@ def _parse_choice_env(name, default, choices):
 
 
 RANKER_PROJECTS_DIR = os.environ.get("RANKER_PROJECTS_DIR", "ranker_projects")
-LABEL_STUDIO_URL = os.environ.get("LABEL_STUDIO_URL", "http://localhost:8080")
+LABEL_STUDIO_URL = os.environ.get("LABEL_STUDIO_URL", "").strip().rstrip("/")
+if not LABEL_STUDIO_URL:
+    raise RuntimeError("LABEL_STUDIO_URL must be set in .env")
 LABEL_STUDIO_API_KEY = os.environ.get("LABEL_STUDIO_API_KEY", "")
 RANKER_PORT = int(os.environ.get("RANKER_PORT", "9090"))
 RANKER_TOKENIZER = _parse_choice_env("RANKER_TOKENIZER", "morph", {"morph", "spm"})

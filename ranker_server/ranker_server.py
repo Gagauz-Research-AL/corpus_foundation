@@ -10,8 +10,14 @@ from ranker_server_files.handlers import (
     handle_export, handle_predict, handle_push, handle_setup, handle_webhook,
 )
 from ranker_server_files.ls_client import LabelStudioClient
+from ranker_server_files.project import InvalidProjectName
 
 app = Flask(__name__)
+
+
+@app.errorhandler(InvalidProjectName)
+def invalid_project_name(error):
+    return jsonify({"error": str(error)}), 400
 
 
 @app.route('/health', methods=['GET'])
