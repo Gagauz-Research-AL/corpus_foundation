@@ -1,0 +1,8 @@
+**/.env
+**/.env.*
+!**/.env.template
+build_utils/release.env
+build_utils/release.pre_run.bat
+**/__pycache__/
+**/*.pyc
+tests/.test-deps/

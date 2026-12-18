@@ -4,7 +4,7 @@ services:
     image: gagauz-ranker:latest
     container_name: gagauz-ranker
     expose:
-      - "9090"
+      - "8080"
     env_file:
       - .env
     volumes:

@@ -18,7 +18,7 @@ if str(TEXT_TAGGER_ROOT) not in sys.path:
 _USER = {"user_id": "user-annotator", "username": "annotator"}
 
 os.environ.setdefault(
-    "LABEL_STUDIO_URL", "http://text-tagger.test:8081",
+    "LABEL_STUDIO_URL", "http://text-tagger.test:8080",
 )
 
 

@@ -1689,13 +1689,17 @@ Recovery rules:
 
 ### 20.5 Ports and default-deny routing
 
+> Superseded by §67, implemented on 2026-12-16. Text-tagger now uses one public
+> port only.
+
 - Public ingress: `8080`, published to the host. Default-deny.
-- Internal port: `8081`, not published to the host, Docker-network only.
-- `/health` exists only on `8081` and returns only `{"status":"ok"}`.
-- Docker healthcheck uses `http://127.0.0.1:8081/health`.
-- Ranker uses `http://text-tagger:8081`.
-- Public port never accepts the service API key.
+- No `8081` listener or published port remains.
+- `/health` is unauthenticated on `8080` and returns only `{"status":"ok"}`.
+- Docker healthcheck uses `http://127.0.0.1:8080/health`.
+- Ranker uses `http://text-tagger:8080`.
+- The service API key is accepted only on the service-import routes.
 - Public whitelist:
+  - `GET /health`
   - `GET /login`
   - `GET /register`
   - `GET /reset-password`
@@ -1704,10 +1708,11 @@ Recovery rules:
   - `POST /api/auth/logout`
   - `POST /api/auth/register`
   - `POST /api/auth/reset-password`
-- Everything else on `8080` requires a valid session and `VERIFIER` or `ADMIN`.
+- Everything else on `8080` requires a valid session and `VERIFIER` or `ADMIN`,
+  except the service-key import routes below.
 - `/api/ui-config` is protected.
 - Ranker service calls use `Authorization: Token <TEXT_TAGGER_SERVICE_API_KEY>`
-  on internal `8081` only.
+  on public `8080` only.
 - Service-key endpoints are limited to task ingestion:
   - `POST /api/projects/{id}/tasks`
   - `POST /api/projects/{id}/import`
@@ -1812,8 +1817,8 @@ Recovery rules:
     cryptographically secure random source.
   - `TEXT_TAGGER_SERVICE_API_KEY` — ranker-to-text-tagger service token.
 - Non-secret runtime variables include `TEXT_TAGGER_ENV`,
-  `TEXT_TAGGER_SESSION_TTL_SECONDS`, `TEXT_TAGGER_INTERNAL_PORT`, `AUTH_DB`,
-  `BACKLOG_DB`, `RANKER_SERVER_URL`, and pagination limits.
+  `TEXT_TAGGER_SESSION_TTL_SECONDS`, `AUTH_DB`, `BACKLOG_DB`,
+  `RANKER_SERVER_URL`, and pagination limits.
 - `AUTH_DB` and `BACKLOG_DB` must point outside tracked paths; SQLite files and
   WAL sidecars are git-ignored.
 - Local development may load `.env` automatically, but production should inject
@@ -4532,8 +4537,8 @@ Status: implemented locally on 2026-12-13; compose/deployment runtime verificati
 Scope:
 - text-tagger is the primary security surface because it is publicly reachable.
 - ranker-server is defense-in-depth: the compose/deployment path should keep it
-  on the internal Docker network and not publish `9090`; the local RUN path is
-  the documented §64 exception.
+  on the internal Docker network and not publish a ranker host port; the local
+  RUN path is the documented §64 exception.
 - Keep `/debug/<project_id>` as an internal development aid. Do not add auth,
   proxy, or a regression test for it; the deployment boundary is the control.
 - Audit command construction and SQL parameterization; do not add a retry loop
@@ -4542,8 +4547,8 @@ Scope:
 Findings:
 - `text-tagger/docker-compose.yml` published host port `8081`; the committed
   compose file must expose it only to `gagauz-net`.
-- `ranker_server/ranker_server_files/Docker-compose.ranker` published host port
-  `9090`; the committed compose file must use `expose` only.
+- `ranker_server/ranker_server_files/Docker-compose.ranker` published a ranker
+  host port; the committed compose file must use `expose` only.
 - `/debug/<int:project_id>` returns config details, initializes the Label Studio
   SDK, lists tasks, and uploads a dummy task. It is unauthenticated, so it must
   remain unreachable from the host.
@@ -4571,8 +4576,8 @@ Completion (2026-12-13):
 Acceptance:
 - Compose/deployment: only text-tagger host port `8080` is published; the local
   RUN path is the documented §64 exception.
-- Compose/deployment: `8081` and `9090` are reachable only from containers on
-  `gagauz-net`.
+- Compose/deployment: ranker container `8080` is reachable only from containers
+  on `gagauz-net`; the local RUN path is the host-mapping exception.
 - Invalid project names are rejected before path construction or filesystem use.
 - No `shell=True` remains in ranker command execution.
 - Existing tests pass; add focused tests for project-name validation.
@@ -4827,15 +4832,16 @@ Status: implemented locally on 2026-12-13; run-verified on Windows on 2026-12-14
 Goal:
 - Make each repository's `RUN.bat` the primary local-development entry point.
 - Keep both compose files as deployment references, consistent with `RUN.bat`.
-- Publish text-tagger `8080`/`8081` and ranker `9090` for the independent-container RUN path.
+- Publish text-tagger host `8080` and ranker host `8081` (container `8080`) for
+  the independent-container RUN path.
 - Remove environment-specific `docker cp` lines from tracked scripts.
 
 Decisions:
 - RUN path starts `text-tagger` and `gagauz-ranker` as independent containers.
 - Volumes `text-tagger-data` and `ranker_projects`.
-- text-tagger reaches the ranker at `http://host.docker.internal:9090`.
-- ranker reaches text-tagger at `http://host.docker.internal:8081`.
-- RUN path publishes text-tagger `8080`/`8081` and ranker `9090`.
+- text-tagger reaches the ranker at `http://host.docker.internal:8081`.
+- ranker reaches text-tagger at `http://host.docker.internal:8080`.
+- RUN path publishes text-tagger `8080:8080` and ranker `8081:8080`.
 - Move the commented Label Studio block into `text-tagger/docker-compose.yml`;
   it shares host port `8080` with the built-in UI, so they are mutually
   exclusive.
@@ -4850,10 +4856,9 @@ Completion (2026-12-13):
   build/run flows.
 - Added optional `pre_run.local.bat` hooks and `pre_run.bat.template` samples
   for corpus scripts.
-- Rewrote `text-tagger/RUN.bat` to start a plain container and publish
-  `8080`/`8081`.
+- Rewrote `text-tagger/RUN.bat` to start a plain container and publish `8080`.
 - Changed `ranker_server/build_utils/RUN.bat` to start a plain container instead
-  of Docker Compose, publishing `9090`.
+  of Docker Compose, publishing host `8081` to container `8080`.
 - Both RUN scripts use `host.docker.internal` for cross-container calls.
 - Compose files remain as separate deployment references.
 - Updated env templates, gitignores, and READMEs.
@@ -4865,7 +4870,8 @@ Completion (2026-12-13):
 Acceptance:
 - `ranker_server/build_utils/RUN.bat`,
   `initial_etl_raw_corpus/build_utils/RUN.bat`, and `text-tagger/RUN.bat` work.
-- `docker ps` shows `8080`, `8081`, and `9090` published by the RUN path.
+- `docker ps` shows text-tagger `8080:8080` and ranker `8081:8080` published by
+  the RUN path.
 - The RUN path does not require `gagauz-net`.
 - Both RUN scripts use `host.docker.internal` for cross-container calls.
 - README files document `RUN.bat`, `pre_run` hooks, ports, and env setup.
@@ -4911,3 +4917,119 @@ Acceptance for a future approved implementation:
 - At most 3 delivery attempts occur per explicit human signal; idle time causes
   no automatic retries.
 - `4xx` responses remain strict NACKs with no queued state.
+
+## 66. Ranker-server: cloud/local container port and release prep (implemented)
+
+Status: implemented on 2026-12-16. The local conflict was resolved by keeping
+both web services on container port `8080` and publishing them on different
+host ports.
+
+Implemented:
+- Text-tagger container listens on `8080`; local RUN maps host `8080` to
+  container `8080`.
+- Ranker container listens on `8080`; local RUN maps host `8081` to container
+  `8080`.
+- Text-tagger reaches the ranker at `http://host.docker.internal:8081`.
+- Ranker reaches text-tagger at `http://host.docker.internal:8080`.
+- Ranker `RUN.bat` reads `LABEL_STUDIO_URL` from `.env`; no `-e` override is
+  passed.
+- `Dockerfile.ranker` uses `ENV RANKER_PORT=${RANKER_PORT}` and static
+  `EXPOSE 8080`; it keeps `LABEL_STUDIO_URL` and `LABEL_STUDIO_API_KEY` `ENV`
+  lines as documentation for now.
+- `RANKER_PROJECTS_DIR`, `RANKER_TOKENIZER`, and
+  `RANKER_DEBUG_WORD_PERPLEXITY` are configurable through `ARG` defaults
+  (`/workspace/ranker_projects`, `SPM`, `true`).
+- `RANKER_PORT` is read from the environment and defaults to `8080` when
+  missing or empty; `.env` and `.env.template` supply `8080`.
+- `.env` is local-dev only; Cloud Run supplies runtime values and secrets
+  through Cloud Run environment variables and Secret Manager.
+- `Docker-compose.ranker` exposes container `8080` only; the local RUN path is
+  the host-mapping exception (`8081:8080`).
+- `ranker_server/.dockerignore` excludes `.env`, `release.pre_run.bat`, caches,
+  and `tests/.test-deps`.
+- Ranker tests pass (`287 tests, OK`).
+
+Still pending:
+- Track `release.pre_run.bat.template` and verify no secret values are
+  committed; release coordinates now live in ignored `release.pre_run.bat`.
+- Rotate the exposed service/API key and replace or delete old image tags that
+  may contain the local `.env`.
+- Cloud Run runtime verification remains a deployment check.
+
+Acceptance:
+- Cloud Run routes to container port `8080`.
+- Local `RUN.bat` publishes text-tagger `8080:8080` and ranker `8081:8080`.
+- `docker ps` shows the intended host-to-container mappings.
+- No secret file is present in the Docker build context.
+- Existing ranker tests pass.
+
+## 67. Text-tagger: service import on public 8080 + cooldown limiter (implemented)
+
+Status: implemented on 2026-12-16. Text-tagger tests pass (`123 tests, OK`);
+ranker tests pass (`287 tests, OK`). Cloud Run runtime verification remains a
+deployment check. This section supersedes §20.5 for the service-import port,
+auth, and rate limiting behavior.
+
+Problem:
+- Cloud Run routes one public port; text-tagger's separate `8081` service
+  process for ranker task import does not fit the cloud environment.
+
+Implemented design:
+- Remove `InternalHandler`, `INTERNAL_PORT`, `--internal-port`, and the second
+  HTTP server.
+- Keep only the public server on `8080`.
+- Add unauthenticated `GET /health` on `8080` returning only
+  `{"status":"ok"}`, outside the cooldown limiter.
+- Allow `POST /api/projects/<id>/import` and
+  `POST /api/projects/<id>/tasks` on `8080` with
+  `Authorization: Token <TEXT_TAGGER_SERVICE_API_KEY>`.
+- The service key is accepted only for those import paths. All normal UI/API
+  routes keep JWT/session rules.
+- An empty `TEXT_TAGGER_SERVICE_API_KEY` fails closed with `401`.
+- Parse the request body before the normal object-only validation so list
+  payloads work.
+- Change the ranker `LABEL_STUDIO_URL` from text-tagger `8081` to `8080` in
+  local, compose/cloud, and test configuration.
+
+Rate limiter:
+- Applies only to the service-import routes; `/health` is never limited.
+- One global in-memory bucket for the whole process, not per IP.
+- Rolling 20-second window; the first 2 requests pass.
+- A 3rd request within the window is rejected with `429` and starts a
+  60-second cooldown.
+- During cooldown, return `429` with `Retry-After`; do not update timestamps.
+- After cooldown, expire old timestamps and start the window fresh.
+- Prune access timestamps passively on each access; no background job.
+- Use a lock because the HTTP server is threaded.
+- Reset state on process restart.
+- Check the limiter before API-key verification so invalid attempts count.
+- Cloud Run must keep `max-instances=1`, because the limiter is process-local.
+- Accepted tradeoff: a botnet can exhaust the global bucket and temporarily
+  block the legitimate ranker.
+
+Deployment cleanup:
+- `text-tagger/Dockerfile`: `EXPOSE 8080` only; keep `BACKLOG_DB` and `AUTH_DB`
+  `ENV` lines as documentation for now.
+- Cloud Run supplies runtime environment variables and secrets; `.env` remains
+  local-dev only.
+- `text-tagger/docker-compose.yml`: remove `8081:8081`; healthcheck on
+  `http://127.0.0.1:8080/health`.
+- `text-tagger/RUN.bat`: remove `-p 8081:8081`.
+- Remove `TEXT_TAGGER_INTERNAL_PORT` from `.env`, `.env.template`, and docs.
+
+Tests:
+- Service import on public `8080` without a key returns `401`.
+- Valid key returns `201`.
+- First two requests pass.
+- 3rd request inside 20 seconds returns `429` with `Retry-After`.
+- Cooldown blocks until 60 seconds pass.
+- Request after cooldown passes.
+- Sliding-window expiration allows a request after 20 seconds.
+- Service key is rejected on normal UI endpoints.
+- Public `/health` works without auth.
+- Limiter unit tests use a mocked clock, not sleeps.
+
+Non-goals:
+- No change to the outbound ranker `/webhook` contract.
+- No database schema change.
+- No §65 offline queue or retry implementation.

@@ -1,0 +1,8 @@
+@echo off
+REM Copy this file to release.pre_run.bat and fill in the values.
+set "DOCKERHUB_IMAGE="
+set "GCP_PROJECT="
+set "GAR_REGION="
+set "GAR_REPOSITORY="
+set "IMAGE_NAME="
+set "VERSION="

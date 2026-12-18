@@ -17,7 +17,7 @@ LABEL_STUDIO_URL = os.environ.get("LABEL_STUDIO_URL", "").strip().rstrip("/")
 if not LABEL_STUDIO_URL:
     raise RuntimeError("LABEL_STUDIO_URL must be set in .env")
 LABEL_STUDIO_API_KEY = os.environ.get("LABEL_STUDIO_API_KEY", "")
-RANKER_PORT = int(os.environ.get("RANKER_PORT", "9090"))
+RANKER_PORT = int(os.environ.get("RANKER_PORT") or "8080")
 RANKER_TOKENIZER = _parse_choice_env("RANKER_TOKENIZER", "morph", {"morph", "spm"})
 DEFAULT_BATCH_SIZE = 5
 DEBUG_WORD_PERPLEXITY = os.environ.get(

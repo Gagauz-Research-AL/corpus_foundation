@@ -6,6 +6,7 @@ LM number fitler test/
 *__pycache__*
 initial_etl_raw_corpus/build_utils/output
 pre_run.local.bat
+release.pre_run.bat
 # BEGIN corpus/PDF/env purge
 *.pdf
 .env

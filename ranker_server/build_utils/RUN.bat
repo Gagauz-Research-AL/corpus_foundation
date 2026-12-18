@@ -9,4 +9,4 @@ cd build_utils
 docker build -f ../ranker_server_files\Dockerfile.ranker -t gagauz-ranker:latest ./../
 
 docker rm -f gagauz-ranker >nul 2>&1
-docker run -d --name gagauz-ranker -p 9090:9090 --env-file ../ranker_server_files\.env -e LABEL_STUDIO_URL=http://host.docker.internal:8081 -v ranker_projects:/workspace/ranker_projects gagauz-ranker:latest
+docker run -d --name gagauz-ranker -p 8081:8080 --env-file ../ranker_server_files\.env -v ranker_projects:/workspace/ranker_projects gagauz-ranker:latest

@@ -19,7 +19,7 @@ if str(TEST_DIR) not in sys.path:
     sys.path.insert(0, str(TEST_DIR))
 
 os.environ.setdefault(
-    "LABEL_STUDIO_URL", "http://text-tagger.test:8081",
+    "LABEL_STUDIO_URL", "http://text-tagger.test:8080",
 )
 
 from ranker_server_files import background

@@ -199,7 +199,7 @@ Tokenizer artifacts are written under `<project>/models/`: SentencePiece uses `s
 
 ```bash
 python3 ranker_server/ranker_server.py
-# Listening on http://0.0.0.0:9090
+# Listening on http://0.0.0.0:8080
 ```
 
 **Endpoints:**
@@ -218,14 +218,14 @@ python3 ranker_server/ranker_server.py
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LABEL_STUDIO_URL` | required | Ranker-to-text-tagger URL, normally `http://host.docker.internal:8081`; no default |
+| `LABEL_STUDIO_URL` | required | Ranker-to-text-tagger URL, normally `http://host.docker.internal:8080`; no default |
 | `LABEL_STUDIO_API_KEY` | `""` | Label Studio API key for SDK authentication |
-| `RANKER_PORT` | `9090` | Server listen port |
+| `RANKER_PORT` | `8080` | Server listen port |
 | `RANKER_PROJECTS_DIR` | `ranker_projects` | Directory containing per-project config and data |
 | `RANKER_TOKENIZER` | `morph` | Scoring/training tokenizer: `morph` or `spm`; restart and retrain after changing |
 
 **Setup in Label Studio:**
-- Settings → Machine Learning → Add Model → `http://host.docker.internal:9090`
+- Settings → Machine Learning → Add Model → `http://host.docker.internal:8081`
   when Label Studio runs in Docker
 - Captures project ID automatically from `/setup` and `/webhook` requests
 
@@ -235,15 +235,15 @@ python3 ranker_server/ranker_server.py
 
 ```bat
 copy ranker_server\ranker_server_files\.env.template ranker_server\ranker_server_files\.env
-REM fill in LABEL_STUDIO_API_KEY; LABEL_STUDIO_URL is already internal
+REM fill in LABEL_STUDIO_API_KEY; LABEL_STUDIO_URL already points to text-tagger on 8080
 ranker_server\build_utils\RUN.bat
 ```
 
 It runs an optional `pre_run.local.bat`, refreshes
 `labelstudio_import.json`, builds the image, and starts the `gagauz-ranker`
-container with port `9090` published to the host. text-tagger reaches it at
-`http://host.docker.internal:9090`; the ranker reaches text-tagger at
-`http://host.docker.internal:8081`. Copy `pre_run.bat.template` to
+container with host port `8081` mapped to container `8080`. text-tagger
+reaches it at `http://host.docker.internal:8081`; the ranker reaches
+text-tagger at `http://host.docker.internal:8080`. Copy `pre_run.bat.template` to
 `pre_run.local.bat` for machine-specific file copies; the local file is ignored.
 
 ### Docker container (`ranker_server/ranker_server_files/Dockerfile.ranker`)
@@ -255,10 +255,10 @@ deployment reference; local development should use `RUN.bat`.
 # Build
 docker build -f ranker_server/ranker_server_files/Dockerfile.ranker -t gagauz-ranker ranker_server
 
-# Run with persisted state and host port 9090
+# Run with persisted state and host port 8081
 docker run -d \
   --name gagauz-ranker \
-  -p 9090:9090 \
+  -p 8081:8080 \
   --env-file ranker_server/ranker_server_files/.env \
   -v ranker_projects:/workspace/ranker_projects \
   gagauz-ranker
@@ -268,7 +268,7 @@ Container contents:
 - Python 3.11-slim base with kenlm, sentencepiece, morfessor, Flask
 - `ranker_server/ranker_server.py`, `ranker_server/ranker_server_files/` (including `nlp/`), `ranker_server/lm_validator/`
 - Mount `ranker_projects` at `/workspace/ranker_projects` to persist project state
-- Communicates with text-tagger via `LABEL_STUDIO_URL=http://host.docker.internal:8081`
+- Communicates with text-tagger via `LABEL_STUDIO_URL=http://host.docker.internal:8080`
 
 ### Shared state
 

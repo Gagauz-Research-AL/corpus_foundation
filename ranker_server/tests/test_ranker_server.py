@@ -115,7 +115,7 @@ except Exception:
 
 
 os.environ.setdefault(
-    "LABEL_STUDIO_URL", "http://text-tagger.test:8081",
+    "LABEL_STUDIO_URL", "http://text-tagger.test:8080",
 )
 
 from ranker_server_files import background, config as ranker_config
